@@ -1,0 +1,20 @@
+﻿# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Виртуальные окружения
+.venv/
+venv/
+env/
+
+# PyCharm
+.idea/
+
+# Локальные артефакты
+*.db
+uploads/
+.pytest_cache/
+
+# Секреты
+.env

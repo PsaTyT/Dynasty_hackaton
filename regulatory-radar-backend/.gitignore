@@ -1,0 +1,8 @@
+# ne kladyom v git musor i local dannya
+.venv/
+__pycache__/
+*.pyc
+uploads/
+*.db
+.env
+.pytest_cache/
