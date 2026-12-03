@@ -1,3 +1,0 @@
-# Dynasty_hackaton
-
-## Гойда
