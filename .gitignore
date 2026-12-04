@@ -18,3 +18,15 @@ uploads/
 
 # Секреты
 .env
+
+# Frontend dependencies and build
+node_modules/
+dist/
+
+# Local environment files
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/

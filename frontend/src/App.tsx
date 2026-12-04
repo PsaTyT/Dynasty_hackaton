@@ -1,0 +1,1007 @@
+import { useEffect, useState, type FormEvent } from 'react';
+
+// Адрес запущенного backend
+const API = 'http://127.0.0.1:8000';
+
+type User = {
+  id: string;
+  email: string;
+  display_name?: string;
+};
+
+type Org = {
+  id: string;
+  name: string;
+  inn?: string | null;
+  role: string;
+};
+
+type Doc = {
+  id: string;
+  original_name: string;
+  ext: string;
+  size_bytes: number;
+  status: string;
+  created_at: string;
+  pages_or_paras?: number | null;
+  error?: string | null;
+};
+
+type Member = {
+  user_id: string;
+  email: string;
+  display_name?: string;
+  role: string;
+};
+
+const roles = ['admin', 'analyst', 'manager', 'viewer'];
+
+const roleNames: Record<string, string> = {
+  admin: 'Администратор',
+  analyst: 'Аналитик',
+  manager: 'Менеджер',
+  viewer: 'Наблюдатель',
+};
+
+// Универсальная функция запросов к backend
+async function api(
+  path: string,
+  token: string,
+  options: RequestInit = {}
+) {
+  const headers = new Headers(options.headers || {});
+
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  if (options.body && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(API + path, {
+    ...options,
+    headers,
+  });
+
+  if (!response.ok) {
+    let msg = `Ошибка ${response.status}`;
+
+    try {
+      const data = await response.json();
+      msg =
+        typeof data.detail === 'string'
+          ? data.detail
+          : JSON.stringify(data.detail || data);
+    } catch {
+      // Если сервер не вернул JSON, оставляем стандартную ошибку
+    }
+
+    throw new Error(msg);
+  }
+
+  if (response.status === 204) {
+    return null;
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+
+  return contentType.includes('application/json')
+    ? response.json()
+    : response.blob();
+}
+
+function App() {
+  const [token, setToken] = useState(
+    localStorage.getItem('rr_token') || ''
+  );
+
+  const [user, setUser] = useState<User | null>(null);
+  const [orgs, setOrgs] = useState<Org[]>([]);
+  const [org, setOrg] = useState<Org | null>(null);
+
+  const [page, setPage] = useState('overview');
+  const [docs, setDocs] = useState<Doc[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const [authMode, setAuthMode] = useState<'login' | 'register'>(
+    'login'
+  );
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+
+  const [orgName, setOrgName] = useState('');
+  const [inn, setInn] = useState('');
+
+  const [memberEmail, setMemberEmail] = useState('');
+  const [memberRole, setMemberRole] = useState('viewer');
+
+  const [search, setSearch] = useState('');
+
+  const canManage = org?.role === 'admin';
+  const canUpload = ['admin', 'analyst'].includes(org?.role || '');
+  const canDelete = canUpload;
+
+  // Выполнение запросов с обработкой ошибок
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+
+    try {
+      await fn();
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : 'Неизвестная ошибка'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Загрузка информации о пользователе
+  const loadMe = async (t: string) => {
+    const data = await api('/api/auth/me', t);
+
+    setUser(data.user);
+    setOrgs(data.organizations || []);
+    setOrg(data.organizations?.[0] || null);
+  };
+
+  // Проверка авторизации при открытии приложения
+  useEffect(() => {
+    if (token) {
+      run(async () => {
+        try {
+          await loadMe(token);
+        } catch {
+          localStorage.removeItem('rr_token');
+          setToken('');
+          setUser(null);
+        }
+      });
+    }
+  }, []);
+
+  // Загрузка документов и участников организации
+  useEffect(() => {
+    if (token && org) {
+      run(async () => {
+        const [d, m] = await Promise.all([
+          api(
+            `/api/documents?org_id=${encodeURIComponent(org.id)}`,
+            token
+          ),
+          api(`/api/orgs/${org.id}/members`, token),
+        ]);
+
+        setDocs(d);
+        setMembers(m);
+      });
+    }
+  }, [token, org?.id]);
+
+  // Регистрация и вход
+  async function auth(e: FormEvent) {
+    e.preventDefault();
+
+    await run(async () => {
+      const path =
+        authMode === 'register'
+          ? '/api/auth/register'
+          : '/api/auth/login';
+
+      const body =
+        authMode === 'register'
+          ? { email, password, display_name: displayName }
+          : { email, password };
+
+      const data = await api(path, '', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+
+      localStorage.setItem('rr_token', data.token);
+      setToken(data.token);
+
+      await loadMe(data.token);
+
+      setNotice('Вы успешно вошли в РегРадар');
+    });
+  }
+
+  // Выход из аккаунта
+  async function logout() {
+    await run(async () => {
+      try {
+        await api('/api/auth/logout', token, {
+          method: 'POST',
+        });
+      } finally {
+        localStorage.removeItem('rr_token');
+        setToken('');
+        setUser(null);
+        setOrg(null);
+        setOrgs([]);
+        setDocs([]);
+        setMembers([]);
+      }
+    });
+  }
+
+  // Создание организации
+  async function createOrg(e: FormEvent) {
+    e.preventDefault();
+
+    await run(async () => {
+      const created = await api('/api/orgs', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: orgName,
+          inn,
+        }),
+      });
+
+      const list = await api('/api/orgs', token);
+
+      setOrgs(list);
+      setOrg(created);
+      setOrgName('');
+      setInn('');
+
+      setNotice('Организация создана');
+    });
+  }
+
+  // Загрузка документа
+  async function upload(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+
+    const form = e.currentTarget;
+    const input = form.elements.namedItem('file') as HTMLInputElement;
+    const file = input.files?.[0];
+
+    if (!file || !org) {
+      return;
+    }
+
+    await run(async () => {
+      const fd = new FormData();
+      fd.append('file', file);
+
+      await api(
+        `/api/documents/upload?org_id=${encodeURIComponent(org.id)}`,
+        token,
+        {
+          method: 'POST',
+          body: fd,
+        }
+      );
+
+      const d = await api(
+        `/api/documents?org_id=${org.id}`,
+        token
+      );
+
+      setDocs(d);
+      form.reset();
+
+      setNotice('Документ загружен и ожидает обработки');
+    });
+  }
+
+  // Обновление документов и участников
+  async function refresh() {
+    if (!org) {
+      return;
+    }
+
+    await run(async () => {
+      setDocs(
+        await api(`/api/documents?org_id=${org.id}`, token)
+      );
+
+      setMembers(
+        await api(`/api/orgs/${org.id}/members`, token)
+      );
+    });
+  }
+
+  // Удаление документа
+  async function removeDoc(id: string) {
+    if (!confirm('Удалить документ?')) {
+      return;
+    }
+
+    await run(async () => {
+      await api(`/api/documents/${id}`, token, {
+        method: 'DELETE',
+      });
+
+      setDocs(
+        await api(
+          `/api/documents?org_id=${org!.id}`,
+          token
+        )
+      );
+
+      setNotice('Документ удалён');
+    });
+  }
+
+  // Скачивание документа
+  async function downloadDoc(d: Doc) {
+    await run(async () => {
+      const blob = await api(
+        `/api/documents/${d.id}/download`,
+        token
+      );
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+
+      a.href = url;
+      a.download = d.original_name;
+      a.click();
+
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  // Добавление участника
+  async function addMember(e: FormEvent) {
+    e.preventDefault();
+
+    if (!org) {
+      return;
+    }
+
+    await run(async () => {
+      await api(`/api/orgs/${org.id}/members`, token, {
+        method: 'POST',
+        body: JSON.stringify({
+          email: memberEmail,
+          role: memberRole,
+        }),
+      });
+
+      setMembers(
+        await api(`/api/orgs/${org.id}/members`, token)
+      );
+
+      setMemberEmail('');
+      setNotice('Участник добавлен');
+    });
+  }
+
+  // Изменение роли участника
+  async function changeRole(m: Member, role: string) {
+    await run(async () => {
+      await api(
+        `/api/orgs/${org!.id}/members/${m.user_id}`,
+        token,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ role }),
+        }
+      );
+
+      setMembers(
+        await api(`/api/orgs/${org!.id}/members`, token)
+      );
+    });
+  }
+
+  // Удаление участника
+  async function removeMember(m: Member) {
+    if (!confirm(`Удалить ${m.email} из организации?`)) {
+      return;
+    }
+
+    await run(async () => {
+      await api(
+        `/api/orgs/${org!.id}/members/${m.user_id}`,
+        token,
+        {
+          method: 'DELETE',
+        }
+      );
+
+      setMembers(
+        await api(`/api/orgs/${org!.id}/members`, token)
+      );
+    });
+  }
+
+  // Экран входа и регистрации
+  if (!token || !user) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card">
+          <div className="brand-mark">Р</div>
+
+          <p className="eyebrow">REGULATORY RADAR</p>
+          <h1>РегРадар</h1>
+
+          <p className="muted">
+            Контроль нормативных документов в одном пространстве
+          </p>
+
+          <div className="tabs">
+            <button
+              className={authMode === 'login' ? 'active' : ''}
+              onClick={() => setAuthMode('login')}
+            >
+              Вход
+            </button>
+
+            <button
+              className={authMode === 'register' ? 'active' : ''}
+              onClick={() => setAuthMode('register')}
+            >
+              Регистрация
+            </button>
+          </div>
+
+          <form onSubmit={auth} className="stack">
+            {authMode === 'register' && (
+              <label>
+                Ваше имя
+                <input
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Имя Фамилия"
+                />
+              </label>
+            )}
+
+            <label>
+              Email
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.ru"
+              />
+            </label>
+
+            <label>
+              Пароль
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Не менее 6 символов"
+              />
+            </label>
+
+            <button className="primary full" disabled={busy}>
+              {busy
+                ? 'Подождите…'
+                : authMode === 'login'
+                  ? 'Войти в систему'
+                  : 'Создать аккаунт'}
+            </button>
+          </form>
+
+          {error && <p className="alert">{error}</p>}
+
+          <p className="tiny muted">
+            Данные хранятся в вашем локальном экземпляре РегРадара.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const nav = [
+    ['overview', 'Обзор', '⌂'],
+    ['documents', 'Документы', '▤'],
+    ['team', 'Команда', '♧'],
+    ['profile', 'Профиль', '○'],
+  ];
+
+  const filtered = docs.filter((d) =>
+    d.original_name.toLowerCase().includes(search.toLowerCase())
+  );
+
+  // Основной интерфейс
+  return (
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark small">Р</div>
+
+          <div>
+            <b>РегРадар</b>
+            <small>REGULATORY RADAR</small>
+          </div>
+        </div>
+
+        <div className="org-switch">
+          <span>РАБОЧЕЕ ПРОСТРАНСТВО</span>
+
+          <select
+            value={org?.id || ''}
+            onChange={(e) =>
+              setOrg(
+                orgs.find((o) => o.id === e.target.value) || null
+              )
+            }
+          >
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <nav>
+          {nav.map(([id, label, icon]) => (
+            <button
+              key={id}
+              className={page === id ? 'selected' : ''}
+              onClick={() => setPage(id)}
+            >
+              <span>{icon}</span>
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="avatar">
+            {(user.display_name || user.email)
+              .slice(0, 1)
+              .toUpperCase()}
+          </div>
+
+          <div className="user-mini">
+            <b>{user.display_name || user.email}</b>
+            <small>
+              {roleNames[org?.role || ''] || 'Пользователь'}
+            </small>
+          </div>
+
+          <button
+            className="logout"
+            onClick={logout}
+            title="Выйти"
+          >
+            ↗
+          </button>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div>
+            <span className="eyebrow">РАБОЧАЯ ПАНЕЛЬ</span>
+
+            <h2>
+              {page === 'overview'
+                ? 'Обзор'
+                : page === 'documents'
+                  ? 'Документы'
+                  : page === 'team'
+                    ? 'Команда организации'
+                    : 'Профиль'}
+            </h2>
+          </div>
+
+          <div className="top-actions">
+            <span className="connection">
+              <i />
+              Система активна
+            </span>
+
+            <button className="outline" onClick={refresh}>
+              Обновить данные
+            </button>
+          </div>
+        </header>
+
+        {error && <div className="alert banner">{error}</div>}
+        {notice && <div className="success banner">{notice}</div>}
+
+        {!org ? (
+          <section className="panel create-org">
+            <div className="eyebrow">НАЧАЛО РАБОТЫ</div>
+
+            <h2>Создайте рабочее пространство</h2>
+
+            <p className="muted">
+              Организация объединяет документы и участников команды.
+            </p>
+
+            <form className="form-grid" onSubmit={createOrg}>
+              <label>
+                Название организации
+                <input
+                  required
+                  minLength={2}
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  placeholder="ООО «Компания»"
+                />
+              </label>
+
+              <label>
+                ИНН <span className="muted">(необязательно)</span>
+                <input
+                  value={inn}
+                  onChange={(e) => setInn(e.target.value)}
+                  placeholder="1234567890"
+                />
+              </label>
+
+              <button className="primary" disabled={busy}>
+                Создать организацию
+              </button>
+            </form>
+
+            {orgs.length > 0 && (
+              <p className="muted">
+                Выберите организацию в боковом меню.
+              </p>
+            )}
+          </section>
+        ) : page === 'overview' ? (
+          <>
+            <section className="welcome">
+              <div>
+                <p className="eyebrow">ВАШ ЦЕНТР КОНТРОЛЯ</p>
+
+                <h1>
+                  Добро пожаловать,
+                  <br />
+                  <em>
+                    {user.display_name || user.email.split('@')[0]}
+                  </em>
+                </h1>
+
+                <p>
+                  Все документы и участники организации — в одном месте.
+                </p>
+              </div>
+
+              <div className="welcome-art">
+                RR<span>◌</span>
+              </div>
+            </section>
+
+            <div className="stats">
+              <div className="stat">
+                <span>ДОКУМЕНТЫ</span>
+                <strong>{docs.length}</strong>
+                <small>В рабочем пространстве</small>
+              </div>
+
+              <div className="stat">
+                <span>УЧАСТНИКИ</span>
+                <strong>{members.length}</strong>
+                <small>В команде организации</small>
+              </div>
+
+              <div className="stat">
+                <span>ОЖИДАЮТ ОБРАБОТКИ</span>
+                <strong>
+                  {
+                    docs.filter(
+                      (d) =>
+                        d.status === 'pending' ||
+                        d.status === 'processing'
+                    ).length
+                  }
+                </strong>
+                <small>Статус документов</small>
+              </div>
+            </div>
+
+            <section className="panel">
+              <div className="section-head">
+                <div>
+                  <p className="eyebrow">ПОСЛЕДНИЕ ФАЙЛЫ</p>
+                  <h3>Документы организации</h3>
+                </div>
+
+                <button
+                  className="outline"
+                  onClick={() => setPage('documents')}
+                >
+                  Все документы →
+                </button>
+              </div>
+
+              <DocTable
+                docs={docs.slice(0, 5)}
+                download={downloadDoc}
+                remove={removeDoc}
+                canDelete={canDelete}
+              />
+            </section>
+          </>
+        ) : page === 'documents' ? (
+          <section className="panel">
+            <div className="section-head">
+              <div>
+                <p className="eyebrow">ФАЙЛОВОЕ ХРАНИЛИЩЕ</p>
+                <h3>Документы</h3>
+                <p className="muted">
+                  Загружайте и храните нормативные документы организации.
+                </p>
+              </div>
+
+              <span className="count">
+                {docs.length} файла(ов)
+              </span>
+            </div>
+
+            {canUpload && (
+              <form className="upload" onSubmit={upload}>
+                <label className="file-label">
+                  Выберите PDF или DOCX
+
+                  <input
+                    name="file"
+                    type="file"
+                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    required
+                  />
+                </label>
+
+                <button className="primary" disabled={busy}>
+                  ＋ Загрузить документ
+                </button>
+
+                <small>Максимальный размер — 15 МБ</small>
+              </form>
+            )}
+
+            <div className="toolbar">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск по названию документа…"
+              />
+
+              <span className="muted">
+                {filtered.length} найдено
+              </span>
+            </div>
+
+            <DocTable
+              docs={filtered}
+              download={downloadDoc}
+              remove={removeDoc}
+              canDelete={canDelete}
+            />
+          </section>
+        ) : page === 'team' ? (
+          <section className="panel">
+            <div className="section-head">
+              <div>
+                <p className="eyebrow">СОВМЕСТНАЯ РАБОТА</p>
+                <h3>Участники организации</h3>
+                <p className="muted">
+                  Управление доступом и ролями пользователей.
+                </p>
+              </div>
+
+              <span className="count">
+                {members.length} участников
+              </span>
+            </div>
+
+            {canManage ? (
+              <form className="member-form" onSubmit={addMember}>
+                <input
+                  type="email"
+                  required
+                  placeholder="Email зарегистрированного пользователя"
+                  value={memberEmail}
+                  onChange={(e) => setMemberEmail(e.target.value)}
+                />
+
+                <select
+                  value={memberRole}
+                  onChange={(e) => setMemberRole(e.target.value)}
+                >
+                  {roles.map((r) => (
+                    <option value={r} key={r}>
+                      {roleNames[r]}
+                    </option>
+                  ))}
+                </select>
+
+                <button className="primary">
+                  Добавить участника
+                </button>
+              </form>
+            ) : (
+              <p className="hint">
+                Управлять участниками может только администратор организации.
+              </p>
+            )}
+
+            <div className="member-list">
+              {members.map((m) => (
+                <div className="member-row" key={m.user_id}>
+                  <div className="avatar pale">
+                    {(m.display_name || m.email)
+                      .slice(0, 1)
+                      .toUpperCase()}
+                  </div>
+
+                  <div className="member-info">
+                    <b>{m.display_name || m.email}</b>
+                    <small>{m.email}</small>
+                  </div>
+
+                  {canManage ? (
+                    <>
+                      <select
+                        value={m.role}
+                        onChange={(e) =>
+                          changeRole(m, e.target.value)
+                        }
+                      >
+                        {roles.map((r) => (
+                          <option value={r} key={r}>
+                            {roleNames[r]}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        className="danger-link"
+                        onClick={() => removeMember(m)}
+                      >
+                        Удалить
+                      </button>
+                    </>
+                  ) : (
+                    <span className="role-pill">
+                      {roleNames[m.role]}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : (
+          <section className="panel profile">
+            <div className="avatar large">
+              {(user.display_name || user.email)
+                .slice(0, 1)
+                .toUpperCase()}
+            </div>
+
+            <p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p>
+
+            <h3>{user.display_name || 'Пользователь'}</h3>
+            <p className="muted">{user.email}</p>
+
+            <div className="profile-details">
+              <span>Организация</span>
+              <b>{org.name}</b>
+
+              <span>Ваша роль</span>
+              <b>{roleNames[org.role] || org.role}</b>
+
+              <span>ИНН</span>
+              <b>{org.inn || 'Не указан'}</b>
+            </div>
+
+            <button className="outline" onClick={logout}>
+              Выйти из аккаунта
+            </button>
+          </section>
+        )}
+
+        <footer>
+          РегРадар · Контроль нормативных документов
+          <span>Локальная версия продукта</span>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+// Таблица документов
+function DocTable({
+  docs,
+  download,
+  remove,
+  canDelete,
+}: {
+  docs: Doc[];
+  download: (d: Doc) => void;
+  remove: (id: string) => void;
+  canDelete: boolean;
+}) {
+  if (!docs.length) {
+    return (
+      <div className="empty">
+        <span>▤</span>
+        <b>Пока нет документов</b>
+        <small>Загруженные файлы появятся здесь.</small>
+      </div>
+    );
+  }
+
+  const names: Record<string, string> = {
+    pending: 'Ожидает',
+    processing: 'В обработке',
+    ready: 'Готов',
+    failed: 'Ошибка',
+  };
+
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Название</th>
+            <th>Формат</th>
+            <th>Размер</th>
+            <th>Статус</th>
+            <th>Дата загрузки</th>
+            <th>Действия</th>
+          </tr>
+        </thead>
+
+        <tbody>
+          {docs.map((d) => (
+            <tr key={d.id}>
+              <td>{d.original_name}</td>
+              <td>{d.ext}</td>
+              <td>{(d.size_bytes / 1024).toFixed(1)} КБ</td>
+
+              <td>
+                <span className={`status ${d.status}`}>
+                  {names[d.status] || d.status}
+                </span>
+              </td>
+
+              <td>
+                {new Date(d.created_at).toLocaleDateString('ru-RU')}
+              </td>
+
+              <td className="actions">
+                <button
+                  onClick={() => download(d)}
+                  title="Скачать"
+                >
+                  ↓
+                </button>
+
+                {canDelete && (
+                  <button
+                    onClick={() => remove(d.id)}
+                    title="Удалить"
+                  >
+                    ×
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ВАЖНО: этот экспорт должен находиться в самом конце файла
+export default App;

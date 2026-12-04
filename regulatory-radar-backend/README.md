@@ -72,21 +72,32 @@ regulatory-radar-backend/
 
 **`checks.py` / `storage.py`** — проверки файла и хранение в `uploads/{id}.{ext}`.
 
-## Запуск локально
+## Запуск локально (Windows PowerShell)
 
-Требуется Python 3.12+.
+Рекомендуется Python 3.12 или 3.13. Если у вас установлен Python 3.14, сначала попробуйте команды ниже; при ошибке установки зависимостей используйте Python 3.13.
+
+Откройте терминал в папке `regulatory-radar-backend` и выполните:
 
 ```powershell
-cd regulatory-radar-backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+Активация окружения не обязательна. Такой способ также работает, если PowerShell запрещает запуск `Activate.ps1`. Все команды Python далее запускайте через ` .\.venv\Scripts\python.exe ` (без пробелов внутри команды).
+
+Чтобы проверить установленную версию FastAPI:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip show fastapi
+```
+
+В проекте зафиксирована версия FastAPI `0.115.12`: это исключает проблемный вызов OpenTelemetry `get_logger`, который возникал при установке FastAPI `0.165.1`.
 
 ## Поднятие сервера
 
 ```powershell
-python run.py
+.\.venv\Scripts\python.exe run.py
 ```
 
 - API: <http://127.0.0.1:8000>
@@ -154,7 +165,7 @@ python run.py
 ## Тесты (офлайн)
 
 ```powershell
-python -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
 19 тестов, сеть не нужна. Используются временные пути через env (`RADAR_DB`,

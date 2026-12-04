@@ -1,13 +1,13 @@
-# Regulyatornyj Radar — zavisimosti backend-a
-# Stavitsya: pip install -r requirements.txt
-
-fastapi>=0.110
-uvicorn[standard]>=0.29
+# RegRadar backend dependencies
+# FastAPI is pinned to avoid the OpenTelemetry logger signature regression
+# observed with the newer FastAPI 0.165.x telemetry integration.
+fastapi==0.115.12
+uvicorn[standard]>=0.29,<1
 python-multipart>=0.0.9
 pypdf>=4.0
 python-docx>=1.1
 python-dotenv>=1.0
 
-# tolko dlya testov (mozhno i bez nih, no luchshe postavit)
+# Test dependencies
 pytest>=8.0
 httpx>=0.27
