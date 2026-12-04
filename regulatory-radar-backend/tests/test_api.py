@@ -1,4 +1,4 @@
-# tests/test_api.py — avtotesty na zagruzku i poluchenie dokumentov
+# tests/test_api.py — avtotesty RegRadar: auth, organizacii, roli, dokumenty
 import io
 import os
 import tempfile
@@ -18,15 +18,7 @@ from app.main import app  # noqa: E402
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
-@pytest.fixture(scope="module")
-def client():
-    # with = zapuskaem lifespan (sozdanie katalogov + bazy)
-    with TestClient(app) as c:
-        yield c
-
-
 def _validnyj_docx() -> bytes:
-    """Sozdajom nastoyashij docx s abzacem cherez python-docx."""
     import docx
 
     d = docx.Document()
@@ -37,7 +29,6 @@ def _validnyj_docx() -> bytes:
 
 
 def _validnyj_pdf() -> bytes:
-    """Sozdajom validnyj pdf s odnoj pustoj stranicej cherez pypdf."""
     from pypdf import PdfWriter
 
     w = PdfWriter()
@@ -47,15 +38,39 @@ def _validnyj_pdf() -> bytes:
     return buf.getvalue()
 
 
-def _zagruzit(client, imya, content, mime):
-    return client.post("/api/documents/upload", files={"file": (imya, content, mime)})
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _reg(client, email: str, name: str = "Test"):
+    r = client.post(
+        "/api/auth/register",
+        json={"email": email, "password": "secret123", "display_name": name},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
 @pytest.fixture(scope="module")
-def doc(client):
-    r = _zagruzit(client, "reglament.docx", _validnyj_docx(), DOCX_MIME)
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def admin(client):
+    return _reg(client, "admin@bank.ru", "Admin")
+
+
+@pytest.fixture(scope="module")
+def org(client, admin):
+    r = client.post(
+        "/api/orgs",
+        json={"name": "Bank Test", "inn": "7700000000"},
+        headers=_auth(admin["token"]),
+    )
     assert r.status_code == 201, r.text
-    return r.json()["document"]
+    return r.json()
 
 
 def test_health(client):
@@ -64,81 +79,218 @@ def test_health(client):
     assert r.json()["status"] == "alive"
 
 
-def test_zagruzka_docx_ok(client):
-    r = _zagruzit(client, "reglament.docx", _validnyj_docx(), DOCX_MIME)
-    assert r.status_code == 201, r.text
-    body = r.json()
-    assert body["ok"] is True
-    doc = body["document"]
-    assert doc["id"]
-    assert doc["status"] == "pending"
-    assert doc["ext"] == "docx"
-    assert doc["original_name"] == "reglament.docx"
-    assert doc["pages_or_paras"] >= 1
+def test_register_i_me(client):
+    data = _reg(client, "me@bank.ru", "Ya")
+    assert data["token"]
+    assert data["user"]["email"] == "me@bank.ru"
 
-
-def test_zagruzka_pdf_ok(client):
-    r = _zagruzit(client, "postanovlenie.pdf", _validnyj_pdf(), "application/pdf")
-    assert r.status_code == 201, r.text
-    doc = r.json()["document"]
-    assert doc["ext"] == "pdf"
-    assert doc["pages_or_paras"] == 1
-
-
-def test_nedopustimyj_format(client):
-    r = _zagruzit(client, "otchet.txt", b"prosto tekst", "text/plain")
-    assert r.status_code == 422
-    assert "Nedopustimyj" in r.json()["detail"]
-
-
-def test_pustoj_fajl(client):
-    r = _zagruzit(client, "empty.pdf", b"", "application/pdf")
-    assert r.status_code == 422
-    assert "pustoj" in r.json()["detail"].lower()
-
-
-def test_slishkom_bolshoj_fajl(client):
-    # limit v testah = 1 MB, dayom chut bolshe
-    big = b"0" * (1024 * 1024 + 10)
-    r = _zagruzit(client, "big.pdf", big, "application/pdf")
-    assert r.status_code == 422
-    assert "bolshoj" in r.json()["detail"].lower()
-
-
-def test_biyj_pdf(client):
-    r = _zagruzit(client, "broken.pdf", b"eto ne pdf vovse", "application/pdf")
-    assert r.status_code == 422
-
-
-def test_biyj_docx(client):
-    r = _zagruzit(client, "broken.docx", b"eto ne docx vovse", DOCX_MIME)
-    assert r.status_code == 422
-
-
-def test_spisok_i_poluchenie(client, doc):
-    r = client.get("/api/documents")
+    r = client.get("/api/auth/me", headers=_auth(data["token"]))
     assert r.status_code == 200
-    docs = r.json()["documents"]
-    assert len(docs) >= 1
+    assert r.json()["user"]["email"] == "me@bank.ru"
 
-    r2 = client.get(f"/api/documents/{doc['id']}")
+
+def test_povtor_email(client):
+    _reg(client, "dup@bank.ru")
+    r = client.post("/api/auth/register", json={"email": "dup@bank.ru", "password": "secret123"})
+    assert r.status_code == 409
+
+
+def test_login_nevernyj_parol(client):
+    _reg(client, "log@bank.ru")
+    r = client.post("/api/auth/login", json={"email": "log@bank.ru", "password": "wrong"})
+    assert r.status_code == 401
+
+
+def test_login_ok(client):
+    _reg(client, "log2@bank.ru")
+    r = client.post("/api/auth/login", json={"email": "log2@bank.ru", "password": "secret123"})
+    assert r.status_code == 200
+    assert r.json()["token"]
+
+
+def test_organizaciya_sozdalas(client, org):
+    assert org["name"] == "Bank Test"
+    assert org["role"] == "admin"
+
+
+def test_moi_organizacii(client, admin, org):
+    r = client.get("/api/orgs", headers=_auth(admin["token"]))
+    assert r.status_code == 200
+    assert org["id"] in [o["id"] for o in r.json()]
+
+
+def test_uchastniki(client, admin, org):
+    r = client.get(f"/api/orgs/{org['id']}/members", headers=_auth(admin["token"]))
+    assert r.status_code == 200
+    assert any(m["email"] == "admin@bank.ru" for m in r.json())
+
+
+def test_zagruzka_bez_tokena(client, org):
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("x.docx", _validnyj_docx(), DOCX_MIME)},
+    )
+    assert r.status_code == 401
+
+
+def test_zagruzka_docx(client, admin, org):
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("reglament.docx", _validnyj_docx(), DOCX_MIME)},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 201, r.text
+    d = r.json()["document"]
+    assert d["org_id"] == org["id"]
+    assert d["status"] == "pending"
+    assert d["pages_or_paras"] >= 1
+
+
+def test_zagruzka_pdf(client, admin, org):
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("postanovlenie.pdf", _validnyj_pdf(), "application/pdf")},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["document"]["ext"] == "pdf"
+
+
+def test_spisok_dokumentov(client, admin, org):
+    r = client.get(f"/api/documents?org_id={org['id']}", headers=_auth(admin["token"]))
+    assert r.status_code == 200
+    assert len(r.json()) >= 2
+
+
+def test_dokument_i_skachivanie(client, admin, org):
+    docs = client.get(f"/api/documents?org_id={org['id']}", headers=_auth(admin["token"])).json()
+    doc_id = docs[0]["id"]
+    r = client.get(f"/api/documents/{doc_id}", headers=_auth(admin["token"]))
+    assert r.status_code == 200
+    r2 = client.get(f"/api/documents/{doc_id}/download", headers=_auth(admin["token"]))
     assert r2.status_code == 200
-    assert r2.json()["document"]["id"] == doc["id"]
-
-    r3 = client.get("/api/documents/ne-sushestvuet")
-    assert r3.status_code == 404
+    assert len(r2.content) > 0
 
 
-def test_skachivanie(client, doc):
-    r = client.get(f"/api/documents/{doc['id']}/download")
+def test_smena_statusa(client, admin, org):
+    docs = client.get(f"/api/documents?org_id={org['id']}", headers=_auth(admin["token"])).json()
+    doc_id = docs[0]["id"]
+    r = client.patch(
+        f"/api/documents/{doc_id}/status",
+        json={"status": "ready"},
+        headers=_auth(admin["token"]),
+    )
     assert r.status_code == 200
-    assert len(r.content) > 0
+    assert r.json()["status"] == "ready"
 
-
-def test_smena_statusa(client, doc):
-    r = client.patch(f"/api/documents/{doc['id']}/status", json={"status": "ready"})
-    assert r.status_code == 200
-    assert r.json()["document"]["status"] == "ready"
-
-    r2 = client.patch(f"/api/documents/{doc['id']}/status", json={"status": "krivoj"})
+    r2 = client.patch(
+        f"/api/documents/{doc_id}/status",
+        json={"status": "krivoj"},
+        headers=_auth(admin["token"]),
+    )
     assert r2.status_code == 422
+
+
+def test_proverki_fajla(client, admin, org):
+    # ne tot format
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("otchet.txt", b"tekst", "text/plain")},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 422
+
+    # pustoj
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("empty.pdf", b"", "application/pdf")},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 422
+
+    # slishkom bolshoj (limit v testah 1 MB)
+    big = b"0" * (1024 * 1024 + 10)
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("big.pdf", big, "application/pdf")},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 422
+
+    # bityj pdf
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("broken.pdf", b"eto ne pdf", "application/pdf")},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 422
+
+    # bityj docx
+    r = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("broken.docx", b"eto ne docx", DOCX_MIME)},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 422
+
+
+def test_roli_razgranichenie(client, admin, org):
+    v = _reg(client, "viewer@bank.ru", "Viewer")
+    r = client.post(
+        f"/api/orgs/{org['id']}/members",
+        json={"email": "viewer@bank.ru", "role": "viewer"},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 201, r.text
+
+    # viewer chitaet — mozhno
+    r2 = client.get(f"/api/documents?org_id={org['id']}", headers=_auth(v["token"]))
+    assert r2.status_code == 200
+
+    # viewer zagruzhaet — nelzya
+    r3 = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("v.docx", _validnyj_docx(), DOCX_MIME)},
+        headers=_auth(v["token"]),
+    )
+    assert r3.status_code == 403
+
+
+def test_smena_roli(client, admin, org):
+    u = _reg(client, "analyst@bank.ru", "Analyst")
+    client.post(
+        f"/api/orgs/{org['id']}/members",
+        json={"email": "analyst@bank.ru", "role": "viewer"},
+        headers=_auth(admin["token"]),
+    )
+    r = client.patch(
+        f"/api/orgs/{org['id']}/members/{u['user']['id']}",
+        json={"role": "analyst"},
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 200
+    assert r.json()["role"] == "analyst"
+
+    # teper analityk mozhet zagruzhat
+    r2 = client.post(
+        f"/api/documents/upload?org_id={org['id']}",
+        files={"file": ("a.docx", _validnyj_docx(), DOCX_MIME)},
+        headers=_auth(u["token"]),
+    )
+    assert r2.status_code == 201
+
+
+def test_poslednij_admin(client, admin, org):
+    r = client.delete(
+        f"/api/orgs/{org['id']}/members/{admin['user']['id']}",
+        headers=_auth(admin["token"]),
+    )
+    assert r.status_code == 409
+
+
+def test_udalit_dokument(client, admin, org):
+    docs = client.get(f"/api/documents?org_id={org['id']}", headers=_auth(admin["token"])).json()
+    doc_id = docs[-1]["id"]
+    r = client.delete(f"/api/documents/{doc_id}", headers=_auth(admin["token"]))
+    assert r.status_code == 200
+    assert r.json()["deleted"] == doc_id

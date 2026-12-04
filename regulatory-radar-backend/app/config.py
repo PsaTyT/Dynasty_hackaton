@@ -31,6 +31,9 @@ MIME_MAP = {
 # statusy obrabotki dokumenta (zhiznennyj cikl)
 STATUSY = ("pending", "processing", "ready", "failed")
 
+# skolko zhivet sessiya (token) v chasah
+SESSION_TTL_HOURS = int(os.environ.get("RADAR_SESSION_TTL_H", 24 * 7))
+
 # --- AI ---
 # klyuch i adres LLM-provajdera; zapolnyaet ekspert po vnedreniyu II cherez .env
 AI_API_KEY = os.environ.get("AI_API_KEY", "")

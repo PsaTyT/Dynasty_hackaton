@@ -1,4 +1,4 @@
-# db.py — rabota s sqlite (baza dokumentov)
+# db.py — baza RegRadar: polzovateli, organizacii, chlenstvo, sessii, dokumenty
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -13,7 +13,7 @@ def sejchas_utc() -> str:
 
 
 def _zapros(sql, params=(), fetch=None):
-    """Uni-versalnyj zapros. fetch: 'one' | 'all' | None."""
+    """Uni-versalnyj zapros. fetch: 'one' | 'all' | 'scalar' | None."""
     with _lock:
         conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         conn.row_factory = sqlite3.Row
@@ -23,6 +23,9 @@ def _zapros(sql, params=(), fetch=None):
                 res = cur.fetchone()
             elif fetch == "all":
                 res = cur.fetchall()
+            elif fetch == "scalar":
+                row = cur.fetchone()
+                res = row[0] if row else None
             else:
                 res = None
             conn.commit()
@@ -34,8 +37,53 @@ def _zapros(sql, params=(), fetch=None):
 def init_db():
     _zapros(
         """
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            display_name TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS organizations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            inn TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS memberships (
+            user_id TEXT NOT NULL,
+            org_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, org_id)
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+        """
+    )
+    _zapros(
+        """
         CREATE TABLE IF NOT EXISTS documents (
             id TEXT PRIMARY KEY,
+            org_id TEXT,
+            uploaded_by TEXT,
             original_name TEXT NOT NULL,
             stored_name TEXT NOT NULL,
             ext TEXT NOT NULL,
@@ -48,15 +96,148 @@ def init_db():
         )
         """
     )
+    _migrate_documents()
 
 
+def _migrate_documents():
+    # staraya baza (bez org_id/uploaded_by) — dobavim kolonki na letu
+    cols = [r["name"] for r in (_zapros("PRAGMA table_info(documents)", fetch="all") or [])]
+    if "org_id" not in cols:
+        _zapros("ALTER TABLE documents ADD COLUMN org_id TEXT")
+    if "uploaded_by" not in cols:
+        _zapros("ALTER TABLE documents ADD COLUMN uploaded_by TEXT")
+
+
+# ---------- polzovateli ----------
+def create_user(user: dict):
+    _zapros(
+        "INSERT INTO users (id,email,password_hash,display_name,created_at) "
+        "VALUES (:id,:email,:password_hash,:display_name,:created_at)",
+        user,
+    )
+
+
+def get_user(user_id: str):
+    row = _zapros("SELECT * FROM users WHERE id = ?", (user_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def get_user_by_email(email: str):
+    row = _zapros("SELECT * FROM users WHERE email = ?", (email.lower(),), fetch="one")
+    return dict(row) if row else None
+
+
+# ---------- organizacii ----------
+def create_org(org: dict):
+    _zapros(
+        "INSERT INTO organizations (id,name,inn,created_by,created_at) "
+        "VALUES (:id,:name,:inn,:created_by,:created_at)",
+        org,
+    )
+
+
+def get_org(org_id: str):
+    row = _zapros("SELECT * FROM organizations WHERE id = ?", (org_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def list_user_orgs(user_id: str):
+    rows = _zapros(
+        """
+        SELECT o.*, m.role AS role
+        FROM organizations o
+        JOIN memberships m ON m.org_id = o.id
+        WHERE m.user_id = ?
+        ORDER BY o.created_at DESC
+        """,
+        (user_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in rows]
+
+
+# ---------- chlenstvo i roli ----------
+def add_membership(user_id: str, org_id: str, role: str):
+    _zapros(
+        "INSERT OR REPLACE INTO memberships (user_id,org_id,role,created_at) VALUES (?,?,?,?)",
+        (user_id, org_id, role, sejchas_utc()),
+    )
+
+
+def get_membership(user_id: str, org_id: str):
+    row = _zapros(
+        "SELECT * FROM memberships WHERE user_id = ? AND org_id = ?",
+        (user_id, org_id),
+        fetch="one",
+    )
+    return dict(row) if row else None
+
+
+def list_members(org_id: str):
+    rows = _zapros(
+        """
+        SELECT u.id AS user_id, u.email, u.display_name, m.role, m.created_at
+        FROM memberships m
+        JOIN users u ON u.id = m.user_id
+        WHERE m.org_id = ?
+        ORDER BY m.created_at
+        """,
+        (org_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in rows]
+
+
+def update_member_role(user_id: str, org_id: str, role: str):
+    _zapros(
+        "UPDATE memberships SET role = ? WHERE user_id = ? AND org_id = ?",
+        (role, user_id, org_id),
+    )
+
+
+def remove_member(user_id: str, org_id: str):
+    _zapros("DELETE FROM memberships WHERE user_id = ? AND org_id = ?", (user_id, org_id))
+
+
+def count_admins(org_id: str) -> int:
+    return _zapros(
+        "SELECT COUNT(*) FROM memberships WHERE org_id = ? AND role = 'admin'",
+        (org_id,),
+        fetch="scalar",
+    ) or 0
+
+
+# ---------- sessii ----------
+def create_session(token_hash: str, user_id: str, expires_at: str):
+    _zapros(
+        "INSERT INTO sessions (token_hash,user_id,created_at,expires_at) VALUES (?,?,?,?)",
+        (token_hash, user_id, sejchas_utc(), expires_at),
+    )
+
+
+def get_session(token_hash: str):
+    row = _zapros("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,), fetch="one")
+    return dict(row) if row else None
+
+
+def delete_session(token_hash: str):
+    _zapros("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+def delete_expired_sessions():
+    _zapros("DELETE FROM sessions WHERE expires_at < ?", (sejchas_utc(),))
+
+
+# ---------- dokumenty ----------
 def insert_doc(doc: dict):
     _zapros(
         """
         INSERT INTO documents
-            (id, original_name, stored_name, ext, size_bytes, mime, status, pages_or_paras, error, created_at)
+            (id, org_id, uploaded_by, original_name, stored_name, ext, size_bytes,
+             mime, status, pages_or_paras, error, created_at)
         VALUES
-            (:id, :original_name, :stored_name, :ext, :size_bytes, :mime, :status, :pages_or_paras, :error, :created_at)
+            (:id, :org_id, :uploaded_by, :original_name, :stored_name, :ext, :size_bytes,
+             :mime, :status, :pages_or_paras, :error, :created_at)
         """,
         doc,
     )
@@ -67,8 +248,12 @@ def get_doc(doc_id: str):
     return dict(row) if row else None
 
 
-def list_docs():
-    rows = _zapros("SELECT * FROM documents ORDER BY created_at DESC", fetch="all")
+def list_docs(org_id: str):
+    rows = _zapros(
+        "SELECT * FROM documents WHERE org_id = ? ORDER BY created_at DESC",
+        (org_id,),
+        fetch="all",
+    )
     return [dict(r) for r in rows]
 
 

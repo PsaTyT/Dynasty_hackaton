@@ -1,0 +1,63 @@
+# deps.py — zavisimosti FastAPI: kto ty i chto tebe mozhno
+from datetime import datetime
+
+from fastapi import Depends, HTTPException, Request
+
+from . import db, security
+from .security import ROLE_PERMS
+
+
+def vzyat_token(request: Request) -> str | None:
+    """Token berem iz Authorization: Bearer ... ili iz cookie access_token."""
+    zagolovok = request.headers.get("Authorization", "")
+    if zagolovok.lower().startswith("bearer "):
+        return zagolovok[7:].strip()
+    return request.cookies.get("access_token")
+
+
+def current_user(request: Request) -> dict:
+    token = vzyat_token(request)
+    if not token:
+        raise HTTPException(status_code=401, detail="Ne avtorizovan")
+
+    sessiya = db.get_session(security.hesh_token(token))
+    if not sessiya:
+        raise HTTPException(status_code=401, detail="Sessiya ne najdena")
+
+    try:
+        istek = datetime.fromisoformat(sessiya["expires_at"])
+        srok_ok = istek >= datetime.now(istek.tzinfo)
+    except Exception:
+        srok_ok = False
+    if not srok_ok:
+        raise HTTPException(status_code=401, detail="Sessiya istekla")
+
+    user = db.get_user(sessiya["user_id"])
+    if not user:
+        raise HTTPException(status_code=401, detail="Polzovatel ne najden")
+    return user
+
+
+def membership_or_403(org_id: str, user: dict) -> dict:
+    m = db.get_membership(user["id"], org_id)
+    if not m:
+        raise HTTPException(status_code=403, detail="Net dostupa k organizacii")
+    return m
+
+
+def check_perm(user: dict, org_id: str, perm: str) -> dict:
+    """Proveryaet chlenstvo v org i konkretnoe pravo roli."""
+    m = membership_or_403(org_id, user)
+    if perm not in ROLE_PERMS.get(m["role"], set()):
+        raise HTTPException(status_code=403, detail=f"Nedostatochno prav: {perm}")
+    return m
+
+
+def require_perm(perm: str):
+    """Gotovaya zavisimost dlya buduschih endpointov: org_id bere tsya iz zaprosa."""
+
+    def dep(org_id: str, user: dict = Depends(current_user)):
+        check_perm(user, org_id, perm)
+        return user
+
+    return dep
