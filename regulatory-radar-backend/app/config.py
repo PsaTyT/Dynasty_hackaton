@@ -20,11 +20,12 @@ MAX_FILE_SIZE_MB = int(os.environ.get("RADAR_MAX_MB", 15))
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 
 # kakie rasshireniya puskaem v sistemu
-ALLOWED_EXT = {"pdf", "docx"}
+ALLOWED_EXT = {"pdf", "doc", "docx"}
 
 # mimy tipy dlya skachivaniya
 MIME_MAP = {
     "pdf": "application/pdf",
+    "doc": "application/msword",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 
@@ -35,7 +36,8 @@ STATUSY = ("pending", "processing", "ready", "failed")
 SESSION_TTL_HOURS = int(os.environ.get("RADAR_SESSION_TTL_H", 24 * 7))
 
 # --- AI ---
-# klyuch i adres LLM-provajdera; zapolnyaet ekspert po vnedreniyu II cherez .env
-AI_API_KEY = os.environ.get("AI_API_KEY", "")
-AI_BASE_URL = os.environ.get("AI_BASE_URL", "")
-AI_MODEL = os.environ.get("AI_MODEL", "")
+AI_API_KEY = os.environ.get("AI_API_KEY", "").strip()
+AI_BASE_URL = os.environ.get("AI_BASE_URL", "").strip().rstrip("/") or "https://api.giga.chat/v1"
+AI_MODEL = os.environ.get("AI_MODEL", "").strip() or "GigaChat-2-Pro"
+AI_SCOPE = os.environ.get("AI_SCOPE", "").strip() or "GIGACHAT_API_PERS"
+AI_CA_BUNDLE = os.environ.get("AI_CA_BUNDLE", "").strip()

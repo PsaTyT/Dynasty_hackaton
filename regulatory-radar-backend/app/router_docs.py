@@ -1,11 +1,12 @@
 # router_docs.py — dokumenty organizacii: zagruzka, poluchenie, status
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from . import checks, db, storage
+from . import ai_client, checks, db, storage
 from .config import MIME_MAP, STATUSY, UPLOAD_DIR
 from .deps import check_perm, current_user
-from .schemas import DocOut, StatusIn, UploadOk
+from .document_analysis import analyze_document
+from .schemas import DocOut, DocumentReport, StatusIn, UploadOk
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -22,11 +23,18 @@ def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
 
 @router.post("/upload", response_model=UploadOk, status_code=201)
 async def zagruzit_dokument(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     org_id: str = Query(..., description="ID organizacii"),
+    analyze: bool = Query(
+        False,
+        description="Определить тему и проверить документ. Фрагменты текста передаются в GigaChat.",
+    ),
     user: dict = Depends(current_user),
 ):
     check_perm(user, org_id, "document.upload")
+    if analyze and not ai_client.ai_gotov():
+        raise HTTPException(status_code=503, detail="GigaChat ещё не настроен.")
     imya = file.filename or ""
     content = await file.read()
 
@@ -63,11 +71,19 @@ async def zagruzit_dokument(
         "size_bytes": len(content),
         "mime": MIME_MAP.get(ext),
         "status": "pending",
+        "analysis_requested": analyze,
         "pages_or_paras": meta.get("pages_or_paras"),
         "error": None,
         "created_at": db.sejchas_utc(),
     }
-    db.insert_doc(zapis)
+    try:
+        db.insert_doc(zapis)
+    except Exception:
+        storage.udali_fajl(final_path)
+        raise
+    if analyze:
+        background_tasks.add_task(analyze_document, doc_id)
+        return UploadOk(document=DocOut(**zapis), message="Документ загружен. Анализ поставлен в очередь.")
     return UploadOk(document=DocOut(**zapis), message="Dokument zagruzhen i gotov k obrabotke")
 
 
@@ -81,6 +97,32 @@ def spisok_dokumentov(org_id: str = Query(...), user: dict = Depends(current_use
 def poluchit_dokument(doc_id: str, user: dict = Depends(current_user)):
     doc = _dokument_i_dostup(doc_id, user, "document.read")
     return DocOut(**doc)
+
+
+@router.post("/{doc_id}/analysis", response_model=DocOut, status_code=202)
+def zapustit_analiz(doc_id: str, background_tasks: BackgroundTasks, user: dict = Depends(current_user)):
+    """Запустить анализ сохранённого документа с передачей фрагментов в GigaChat."""
+    _dokument_i_dostup(doc_id, user, "document.update")
+    if not ai_client.ai_gotov():
+        raise HTTPException(status_code=503, detail="GigaChat ещё не настроен.")
+    doc = db.queue_analysis(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=409, detail="Анализ уже запущен.")
+    background_tasks.add_task(analyze_document, doc_id)
+    return DocOut(**doc)
+
+
+@router.get("/{doc_id}/report", response_model=DocumentReport)
+def poluchit_otchet(doc_id: str, user: dict = Depends(current_user)):
+    doc = _dokument_i_dostup(doc_id, user, "document.read")
+    if not doc["analysis_requested"]:
+        raise HTTPException(status_code=404, detail="Анализ документа ещё не запрашивали.")
+    if doc["status"] != "ready":
+        raise HTTPException(
+            status_code=409,
+            detail={"status": doc["status"], "message": doc["error"] or "Отчёт ещё формируется."},
+        )
+    return DocumentReport.model_validate_json(doc["analysis_report"])
 
 
 @router.get("/{doc_id}/download")
@@ -97,8 +139,10 @@ def obnovit_status(doc_id: str, body: StatusIn, user: dict = Depends(current_use
     _dokument_i_dostup(doc_id, user, "document.update")
     if body.status not in STATUSY:
         raise HTTPException(status_code=422, detail=f"Status dolzhen byt odin iz {STATUSY}")
-    db.set_status(doc_id, body.status, body.error)
-    return DocOut(**db.get_doc(doc_id))
+    doc = db.set_status(doc_id, body.status, body.error)
+    if doc is None:
+        raise HTTPException(status_code=409, detail="Статус этого документа обновляет обработчик анализа.")
+    return DocOut(**doc)
 
 
 @router.delete("/{doc_id}")

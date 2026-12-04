@@ -92,6 +92,8 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'pending',
             pages_or_paras INTEGER,
             error TEXT,
+            analysis_requested INTEGER NOT NULL DEFAULT 0,
+            analysis_report TEXT,
             created_at TEXT NOT NULL
         )
         """
@@ -106,6 +108,10 @@ def _migrate_documents():
         _zapros("ALTER TABLE documents ADD COLUMN org_id TEXT")
     if "uploaded_by" not in cols:
         _zapros("ALTER TABLE documents ADD COLUMN uploaded_by TEXT")
+    if "analysis_requested" not in cols:
+        _zapros("ALTER TABLE documents ADD COLUMN analysis_requested INTEGER NOT NULL DEFAULT 0")
+    if "analysis_report" not in cols:
+        _zapros("ALTER TABLE documents ADD COLUMN analysis_report TEXT")
 
 
 # ---------- polzovateli ----------
@@ -234,12 +240,12 @@ def insert_doc(doc: dict):
         """
         INSERT INTO documents
             (id, org_id, uploaded_by, original_name, stored_name, ext, size_bytes,
-             mime, status, pages_or_paras, error, created_at)
+             mime, status, pages_or_paras, error, analysis_requested, created_at)
         VALUES
             (:id, :org_id, :uploaded_by, :original_name, :stored_name, :ext, :size_bytes,
-             :mime, :status, :pages_or_paras, :error, :created_at)
+             :mime, :status, :pages_or_paras, :error, :analysis_requested, :created_at)
         """,
-        doc,
+        {"analysis_requested": False, **doc},
     )
 
 
@@ -250,7 +256,11 @@ def get_doc(doc_id: str):
 
 def list_docs(org_id: str):
     rows = _zapros(
-        "SELECT * FROM documents WHERE org_id = ? ORDER BY created_at DESC",
+        """
+        SELECT id, org_id, uploaded_by, original_name, stored_name, ext, size_bytes, mime,
+               status, pages_or_paras, error, analysis_requested, created_at
+        FROM documents WHERE org_id = ? ORDER BY created_at DESC
+        """,
         (org_id,),
         fetch="all",
     )
@@ -258,9 +268,59 @@ def list_docs(org_id: str):
 
 
 def set_status(doc_id: str, status: str, error: str | None = None):
-    _zapros(
-        "UPDATE documents SET status = ?, error = ? WHERE id = ?",
+    row = _zapros(
+        """
+        UPDATE documents SET status = ?, error = ?
+        WHERE id = ? AND analysis_requested = 0 RETURNING *
+        """,
         (status, error, doc_id),
+        fetch="one",
+    )
+    return dict(row) if row else None
+
+
+def queue_analysis(doc_id: str):
+    row = _zapros(
+        """
+        UPDATE documents
+        SET status = 'pending', analysis_requested = 1, error = NULL, analysis_report = NULL
+        WHERE id = ? AND (analysis_requested = 0 OR status IN ('failed', 'ready')) RETURNING *
+        """,
+        (doc_id,),
+        fetch="one",
+    )
+    return dict(row) if row else None
+
+
+def claim_analysis(doc_id: str):
+    row = _zapros(
+        """
+        UPDATE documents SET status = 'processing'
+        WHERE id = ? AND analysis_requested = 1 AND status = 'pending' RETURNING *
+        """,
+        (doc_id,),
+        fetch="one",
+    )
+    return dict(row) if row else None
+
+
+def finish_analysis(doc_id: str, *, report: str | None = None, error: str | None = None):
+    _zapros(
+        """
+        UPDATE documents SET status = ?, analysis_report = ?, error = ?
+        WHERE id = ? AND analysis_requested = 1 AND status = 'processing'
+        """,
+        ("ready" if report is not None else "failed", report, error, doc_id),
+    )
+
+
+def interrupt_analyses():
+    _zapros(
+        """
+        UPDATE documents SET status = 'failed', error = ?
+        WHERE analysis_requested = 1 AND status IN ('pending', 'processing')
+        """,
+        ("Сервер перезапустился во время проверки. Запустите анализ повторно.",),
     )
 
 
