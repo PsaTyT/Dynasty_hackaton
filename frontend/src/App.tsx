@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 // Адрес запущенного backend
-const API = 'http://127.0.0.1:8000';
+const API = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 
 type User = {
   id: string;
@@ -22,9 +22,57 @@ type Doc = {
   ext: string;
   size_bytes: number;
   status: string;
+  analysis_requested?: boolean;
   created_at: string;
   pages_or_paras?: number | null;
   error?: string | null;
+};
+
+type Fragment = {
+  text: string;
+  source: string;
+  location_kind: string;
+  page_or_para: number;
+  clause?: string | null;
+};
+
+type Finding = {
+  title: string;
+  reference: string;
+  requirement_text: string;
+  source_url: string;
+  status: string;
+  explanation: string;
+  matches: Fragment[];
+  related_fragments: Fragment[];
+  problems: string[];
+  recommendations: string[];
+};
+
+type DocumentCheck = {
+  category: string;
+  status: string;
+  title: string;
+  explanation: string;
+  evidence: Fragment[];
+  source_url?: string | null;
+};
+
+type DocumentReport = {
+  document_id: string;
+  document_name: string;
+  checked_at: string;
+  normative_basis_verified_on?: string | null;
+  scope: string;
+  model: string;
+  extracted_fragments: number;
+  summary: Record<string, number>;
+  findings: Finding[];
+  document_type?: string | null;
+  topic?: string | null;
+  document_summary?: string | null;
+  review_summary?: Record<string, number>;
+  document_checks?: DocumentCheck[];
 };
 
 type Member = {
@@ -103,6 +151,7 @@ function App() {
   const [page, setPage] = useState('overview');
   const [docs, setDocs] = useState<Doc[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const [report, setReport] = useState<DocumentReport | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -126,6 +175,7 @@ function App() {
 
   const canManage = org?.role === 'admin';
   const canUpload = ['admin', 'analyst'].includes(org?.role || '');
+  const canAnalyze = ['admin', 'analyst', 'manager'].includes(org?.role || '');
   const canDelete = canUpload;
 
   // Выполнение запросов с обработкой ошибок
@@ -186,6 +236,27 @@ function App() {
       });
     }
   }, [token, org?.id]);
+
+  // Автоматическое обновление статуса документов, для которых запущен AI-анализ
+  const processingDocIds = docs
+    .filter((d) => d.analysis_requested && (d.status === 'pending' || d.status === 'processing'))
+    .map((d) => d.id)
+    .join(',');
+
+  useEffect(() => {
+    if (!token || !org || !processingDocIds) return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await api(`/api/documents?org_id=${encodeURIComponent(org.id)}`, token);
+        setDocs(latest);
+      } catch {
+        // Временная ошибка обновления не должна прерывать работу интерфейса.
+      }
+    }, 2500);
+
+    return () => window.clearInterval(timer);
+  }, [token, org?.id, processingDocIds]);
 
   // Регистрация и вход
   async function auth(e: FormEvent) {
@@ -292,7 +363,7 @@ function App() {
       setDocs(d);
       form.reset();
 
-      setNotice('Документ загружен и ожидает обработки');
+      setNotice('Документ загружен. Чтобы начать AI-анализ, нажмите «Запустить анализ» в строке документа.');
     });
   }
 
@@ -310,6 +381,25 @@ function App() {
       setMembers(
         await api(`/api/orgs/${org.id}/members`, token)
       );
+    });
+  }
+
+  // Запуск AI-анализа ранее загруженного документа
+  async function startAnalysis(d: Doc) {
+    await run(async () => {
+      const updated = await api(`/api/documents/${d.id}/analysis`, token, {
+        method: 'POST',
+      });
+      setDocs((current) => current.map((item) => item.id === d.id ? updated : item));
+      setNotice(`Анализ документа «${d.original_name}» запущен. Статус будет обновляться автоматически.`);
+    });
+  }
+
+  // Получение готового отчёта
+  async function openReport(d: Doc) {
+    await run(async () => {
+      const data = await api(`/api/documents/${d.id}/report`, token);
+      setReport(data);
     });
   }
 
@@ -728,6 +818,9 @@ function App() {
                 download={downloadDoc}
                 remove={removeDoc}
                 canDelete={canDelete}
+                canAnalyze={canAnalyze}
+                startAnalysis={startAnalysis}
+                openReport={openReport}
               />
             </section>
           </>
@@ -785,6 +878,9 @@ function App() {
               download={downloadDoc}
               remove={removeDoc}
               canDelete={canDelete}
+              canAnalyze={canAnalyze}
+              startAnalysis={startAnalysis}
+              openReport={openReport}
             />
           </section>
         ) : page === 'team' ? (
@@ -909,6 +1005,8 @@ function App() {
           </section>
         )}
 
+        {report && <ReportModal report={report} onClose={() => setReport(null)} />}
+
         <footer>
           РегРадар · Контроль нормативных документов
           <span>Локальная версия продукта</span>
@@ -924,11 +1022,17 @@ function DocTable({
   download,
   remove,
   canDelete,
+  canAnalyze,
+  startAnalysis,
+  openReport,
 }: {
   docs: Doc[];
   download: (d: Doc) => void;
   remove: (id: string) => void;
   canDelete: boolean;
+  canAnalyze: boolean;
+  startAnalysis: (d: Doc) => void;
+  openReport: (d: Doc) => void;
 }) {
   if (!docs.length) {
     return (
@@ -986,6 +1090,30 @@ function DocTable({
                   ↓
                 </button>
 
+                {canAnalyze && (!d.analysis_requested || d.status === 'failed') && (
+                  <button
+                    className="analysis-action"
+                    onClick={() => startAnalysis(d)}
+                    title="Запустить или повторить AI-анализ"
+                  >
+                    Анализ
+                  </button>
+                )}
+
+                {canAnalyze && d.analysis_requested && (d.status === 'pending' || d.status === 'processing') && (
+                  <span className="analysis-wait">Анализируется…</span>
+                )}
+
+                {d.analysis_requested && d.status === 'ready' && (
+                  <button
+                    className="analysis-action"
+                    onClick={() => openReport(d)}
+                    title="Открыть отчёт анализа"
+                  >
+                    Отчёт
+                  </button>
+                )}
+
                 {canDelete && (
                   <button
                     onClick={() => remove(d.id)}
@@ -999,6 +1127,91 @@ function DocTable({
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function ReportModal({
+  report,
+  onClose,
+}: {
+  report: DocumentReport;
+  onClose: () => void;
+}) {
+  const statusNames: Record<string, string> = {
+    compliant: 'Соответствует',
+    must_change: 'Требует изменений',
+    needs_review: 'Требует проверки',
+    not_applicable: 'Не применяется',
+    insufficient_data: 'Недостаточно данных',
+    match: 'Совпадение',
+    inconsistency: 'Несоответствие',
+  };
+
+  return (
+    <div className="report-backdrop" role="presentation" onClick={onClose}>
+      <section className="report-modal" role="dialog" aria-modal="true" aria-label="Отчёт анализа" onClick={(e) => e.stopPropagation()}>
+        <div className="report-header">
+          <div>
+            <p className="eyebrow">РЕЗУЛЬТАТ AI-АНАЛИЗА</p>
+            <h2>{report.document_name}</h2>
+            <p className="muted">Модель: {report.model} · Фрагментов: {report.extracted_fragments}</p>
+          </div>
+          <button className="outline" onClick={onClose}>Закрыть</button>
+        </div>
+
+        {report.document_summary && (
+          <div className="report-section">
+            <h3>Краткое содержание</h3>
+            <p>{report.document_summary}</p>
+            {report.document_type && <p><b>Тип документа:</b> {report.document_type}</p>}
+            {report.topic && <p><b>Тема:</b> {report.topic}</p>}
+          </div>
+        )}
+
+        <div className="report-section">
+          <h3>Итоги проверки требований</h3>
+          <div className="report-stats">
+            {Object.entries(report.summary || {}).map(([key, value]) => (
+              <div className="report-stat" key={key}>
+                <strong>{value}</strong><span>{statusNames[key] || key}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="report-section">
+          <h3>Выявленные требования</h3>
+          {report.findings?.length ? report.findings.map((item, index) => (
+            <article className="finding-card" key={`${item.reference}-${index}`}>
+              <div className="finding-title">
+                <b>{item.title}</b>
+                <span className={`status ${item.status}`}>{statusNames[item.status] || item.status}</span>
+              </div>
+              <p><b>Источник:</b> {item.reference}</p>
+              <p>{item.explanation}</p>
+              {item.problems?.length > 0 && <><b>Проблемы</b><ul>{item.problems.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
+              {item.recommendations?.length > 0 && <><b>Рекомендации</b><ul>{item.recommendations.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
+              {item.source_url && <a href={item.source_url} target="_blank" rel="noreferrer">Открыть источник</a>}
+            </article>
+          )) : <p className="muted">В отчёте нет отдельных выводов по нормативным требованиям.</p>}
+        </div>
+
+        {!!report.document_checks?.length && (
+          <div className="report-section">
+            <h3>Проверка согласованности документа</h3>
+            {report.document_checks.map((item, index) => (
+              <article className="finding-card" key={`${item.title}-${index}`}>
+                <div className="finding-title"><b>{item.title}</b><span className={`status ${item.status}`}>{statusNames[item.status] || item.status}</span></div>
+                <p>{item.explanation}</p>
+                {item.source_url && <a href={item.source_url} target="_blank" rel="noreferrer">Источник</a>}
+              </article>
+            ))}
+          </div>
+        )}
+
+        <div className="report-footer">Проверено: {new Date(report.checked_at).toLocaleString('ru-RU')} · Область анализа: {report.scope}</div>
+      </section>
     </div>
   );
 }
