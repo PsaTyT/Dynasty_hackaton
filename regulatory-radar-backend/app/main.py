@@ -15,6 +15,7 @@ async def lifespan(app: FastAPI):
     # pri starte gotovim katalogi, bazu i chistim prosrochennye sessii
     storage.sozdaj_katalogi()
     db.init_db()
+    db.interrupt_analyses()
     db.delete_expired_sessions()
     yield
     storage.udali_vremennye()

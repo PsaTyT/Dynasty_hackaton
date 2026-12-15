@@ -2,9 +2,16 @@
 from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import db, security
 from .security import ROLE_PERMS
+
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="BearerAuth",
+    description="Вставьте token из ответа POST /api/auth/login или POST /api/auth/register.",
+)
 
 
 def vzyat_token(request: Request) -> str | None:
@@ -15,8 +22,11 @@ def vzyat_token(request: Request) -> str | None:
     return request.cookies.get("access_token")
 
 
-def current_user(request: Request) -> dict:
-    token = vzyat_token(request)
+def current_user(
+    request: Request,
+    bearer: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> dict:
+    token = bearer.credentials.strip() if bearer else vzyat_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Ne avtorizovan")
 

@@ -37,6 +37,10 @@ def prover_chitaemost(path: Path, ext: str) -> dict:
             return _chitaj_pdf(path)
         if ext == "docx":
             return _chitaj_docx(path)
+        if ext == "doc":
+            from .legacy_word import read_legacy_word
+
+            return {"pages_or_paras": sum(bool(text.strip()) for text in read_legacy_word(path))}
         raise ValueError(f"Nepodderzhivaemyj tip: {ext}")
     except ValueError:
         raise

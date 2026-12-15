@@ -1,7 +1,8 @@
 # schemas.py — modeli zaprosov/otvetov dlya fronta (OpenAPI)
-from typing import Optional
+from datetime import date
+from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 # ---------- auth ----------
@@ -73,6 +74,7 @@ class DocOut(BaseModel):
     size_bytes: int
     mime: Optional[str] = None
     status: str
+    analysis_requested: bool = False
     pages_or_paras: Optional[int] = None
     error: Optional[str] = None
     created_at: str
@@ -87,3 +89,75 @@ class UploadOk(BaseModel):
 class StatusIn(BaseModel):
     status: str
     error: Optional[str] = None
+
+
+AnalysisStatus = Literal["compliant", "must_change", "needs_review", "not_applicable", "insufficient_data"]
+
+
+class DocumentFragment(BaseModel):
+    text: str
+    source: str
+    location_kind: Literal["page", "paragraph", "table"]
+    page_or_para: int
+    clause: str | None = None
+
+
+class RequirementFinding(BaseModel):
+    title: str
+    reference: str
+    requirement_text: str
+    source_url: str
+    status: AnalysisStatus
+    explanation: str
+    matches: list[DocumentFragment]
+    related_fragments: list[DocumentFragment]
+    problems: list[str]
+    recommendations: list[str]
+
+
+ReviewStatus = Literal["match", "inconsistency", "needs_review"]
+
+
+class DocumentCheck(BaseModel):
+    category: Literal["date", "amount", "terms", "reference", "missing_field"]
+    status: ReviewStatus
+    title: str
+    explanation: str
+    evidence: list[DocumentFragment]
+    source_url: str | None = None
+
+
+class DateMention(BaseModel):
+    raw: str
+    normalized: date | None
+    location_kind: Literal["page", "paragraph", "table"]
+    page_or_para: int
+    clause: str | None = None
+    context: str | None = None
+
+
+class LegalReference(BaseModel):
+    number: str
+    stated_date: date | None
+    evidence: DocumentFragment
+    official_date: date | None = None
+    source_url: str | None = None
+
+
+class DocumentReport(BaseModel):
+    document_id: str
+    document_name: str
+    checked_at: str
+    normative_basis_verified_on: str | None
+    scope: str
+    model: str
+    extracted_fragments: int
+    summary: dict[AnalysisStatus, int]
+    findings: list[RequirementFinding]
+    document_type: str | None = None
+    topic: str | None = None
+    document_summary: str | None = None
+    review_summary: dict[ReviewStatus, int] = Field(default_factory=dict)
+    document_checks: list[DocumentCheck] = Field(default_factory=list)
+    dates: list[DateMention] = Field(default_factory=list)
+    legal_references: list[LegalReference] = Field(default_factory=list)

@@ -294,3 +294,143 @@ def test_udalit_dokument(client, admin, org):
     r = client.delete(f"/api/documents/{doc_id}", headers=_auth(admin["token"]))
     assert r.status_code == 200
     assert r.json()["deleted"] == doc_id
+
+
+def test_analysis_upload_saves_report_and_checks_org_access(client, admin, org, monkeypatch):
+    import docx
+
+    from app import ai_client
+
+    sample = docx.Document()
+    sample.add_heading("Регламент рассмотрения обращений клиентов", level=0)
+    sample.add_paragraph("2.1. В день поступления обращение вносят в журнал.")
+    sample.add_paragraph("3.1. Срок ответа составляет 30 рабочих дней.")
+    sample.add_paragraph("3.2. Способ отправки определяет инструкция по исходящей корреспонденции.")
+    data = io.BytesIO()
+    sample.save(data)
+
+    def fake_analysis(requirement, chunks):
+        assert len(chunks) == 4
+        outcomes = {"5": "compliant", "7": "must_change", "10": "needs_review"}
+        part = requirement.split()[1]
+        expected_clause = {"5": "2.1", "7": "3.1", "10": "3.2"}[part]
+        assert chunks[0]["clause"] == expected_clause
+        return {
+            "matches": chunks[:1] if part != "10" else [],
+            "status": outcomes[part],
+            "explanation": "Объяснение результата.",
+            "problems": [],
+            "recommendations": [],
+        }
+
+    monkeypatch.setattr(ai_client, "ai_gotov", lambda: True)
+    monkeypatch.setattr(ai_client, "inspect_document", lambda chunks: {
+        "document_type": "Внутренний регламент",
+        "topic": "Обращения клиентов",
+        "summary": "Порядок рассмотрения обращений.",
+        "normative_profile": "none",
+        "checks": [],
+    })
+    monkeypatch.setattr(ai_client, "analyze_requirement", fake_analysis)
+    auth = _auth(admin["token"])
+    created = client.post(
+        "/api/documents/upload",
+        params={"org_id": org["id"], "analyze": True},
+        files={"file": ("analysis.docx", data.getvalue(), DOCX_MIME)},
+        headers=auth,
+    )
+    assert created.status_code == 201, created.text
+    doc = created.json()["document"]
+    assert doc["status"] == "pending"
+    assert doc["analysis_requested"] is True
+
+    doc_url = f"/api/documents/{doc['id']}"
+    assert client.get(doc_url, headers=auth).json()["status"] == "ready"
+    response = client.get(f"{doc_url}/report", headers=auth)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["document_id"] == doc["id"]
+    assert report["summary"]["compliant"] == report["summary"]["must_change"] == report["summary"]["needs_review"] == 1
+    assert report["findings"][0]["matches"][0]["page_or_para"] == 2
+    assert report["findings"][1]["matches"][0]["clause"] == "3.1"
+    assert report["findings"][2]["related_fragments"][0]["clause"] == "3.2"
+    assert all(finding["source_url"].startswith("https://www.cbr.ru/") for finding in report["findings"])
+
+    outsider = _reg(client, "analysis-outsider@bank.ru")
+    assert client.get(f"{doc_url}/report", headers=_auth(outsider["token"])).status_code == 403
+    assert client.patch(f"{doc_url}/status", headers=auth, json={"status": "pending"}).status_code == 409
+
+    openapi = client.get("/openapi.json").json()
+    paths = openapi["paths"]
+    assert {"BearerAuth": []} in paths["/api/documents/{doc_id}/report"]["get"]["security"]
+
+
+def test_pdf_analysis_can_retry_after_provider_error(client, admin, org, monkeypatch):
+    from app import ai_client
+
+    monkeypatch.setattr(ai_client, "ai_gotov", lambda: True)
+    sample = Path(__file__).resolve().parents[1] / "sample_data" / "reglament.pdf"
+    auth = _auth(admin["token"])
+    uploaded = client.post(
+        "/api/documents/upload",
+        params={"org_id": org["id"]},
+        files={"file": ("analysis.pdf", sample.read_bytes(), "application/pdf")},
+        headers=auth,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    doc_url = f"/api/documents/{uploaded.json()['document']['id']}"
+    assert client.get(f"{doc_url}/report", headers=auth).status_code == 404
+
+    def unavailable(*args):
+        raise ai_client.GigaChatError("GigaChat временно недоступен.")
+
+    monkeypatch.setattr(ai_client, "inspect_document", unavailable)
+    assert client.post(f"{doc_url}/analysis", headers=auth).status_code == 202
+    response = client.get(f"{doc_url}/report", headers=auth)
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"status": "failed", "message": "GigaChat временно недоступен."}
+
+    def success(chunks):
+        assert chunks[0]["location_kind"] == "page"
+        assert chunks[0]["page_or_para"] == 1
+        return {
+            "document_type": "Договор",
+            "topic": "Условия договора",
+            "summary": "Проверка общих условий.",
+            "normative_profile": "none",
+            "checks": [{
+                "category": "terms", "status": "needs_review", "title": "Условия договора",
+                "explanation": "Нужно уточнить содержание.", "evidence": chunks[:1],
+            }],
+        }
+
+    monkeypatch.setattr(ai_client, "inspect_document", success)
+    assert client.post(f"{doc_url}/analysis", headers=auth).status_code == 202
+    report = client.get(f"{doc_url}/report", headers=auth).json()
+    assert report["document_type"] == "Договор"
+    assert report["findings"] == []
+    assert report["document_checks"][0]["evidence"][0]["page_or_para"] == 1
+    assert client.post(f"{doc_url}/analysis", headers=auth).status_code == 202
+
+
+def test_scanned_pdf_returns_failed_without_model_request(client, admin, org, monkeypatch):
+    from app import ai_client
+
+    def unexpected_model_call(*args):
+        pytest.fail("A PDF without text must not be sent to GigaChat")
+
+    monkeypatch.setattr(ai_client, "ai_gotov", lambda: True)
+    monkeypatch.setattr(ai_client, "inspect_document", unexpected_model_call)
+    auth = _auth(admin["token"])
+    uploaded = client.post(
+        "/api/documents/upload",
+        params={"org_id": org["id"], "analyze": True},
+        files={"file": ("scan.pdf", _validnyj_pdf(), "application/pdf")},
+        headers=auth,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    doc_id = uploaded.json()["document"]["id"]
+    response = client.get(f"/api/documents/{doc_id}/report", headers=auth)
+    assert response.status_code == 409
+    assert response.json()["detail"]["status"] == "failed"
+    assert "текстовым слоем" in response.json()["detail"]["message"]
