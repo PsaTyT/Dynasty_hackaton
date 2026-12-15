@@ -81,6 +81,7 @@ async def zagruzit_dokument(
     except Exception:
         storage.udali_fajl(final_path)
         raise
+    db.add_audit(org_id, user["id"], "document.upload", "document", doc_id, {"name": imya})
     if analyze:
         background_tasks.add_task(analyze_document, doc_id)
         return UploadOk(document=DocOut(**zapis), message="Документ загружен. Анализ поставлен в очередь.")
@@ -88,9 +89,15 @@ async def zagruzit_dokument(
 
 
 @router.get("", response_model=list[DocOut])
-def spisok_dokumentov(org_id: str = Query(...), user: dict = Depends(current_user)):
+def spisok_dokumentov(
+    org_id: str = Query(...),
+    status: str | None = Query(None),
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: dict = Depends(current_user),
+):
     check_perm(user, org_id, "document.read")
-    return [DocOut(**d) for d in db.list_docs(org_id)]
+    return [DocOut(**d) for d in db.list_docs(org_id, status=status, limit=limit, offset=offset)]
 
 
 @router.get("/{doc_id}", response_model=DocOut)
@@ -108,6 +115,7 @@ def zapustit_analiz(doc_id: str, background_tasks: BackgroundTasks, user: dict =
     doc = db.queue_analysis(doc_id)
     if doc is None:
         raise HTTPException(status_code=409, detail="Анализ уже запущен.")
+    db.add_audit(doc["org_id"], user["id"], "document.analysis", "document", doc_id, None)
     background_tasks.add_task(analyze_document, doc_id)
     return DocOut(**doc)
 
@@ -142,12 +150,14 @@ def obnovit_status(doc_id: str, body: StatusIn, user: dict = Depends(current_use
     doc = db.set_status(doc_id, body.status, body.error)
     if doc is None:
         raise HTTPException(status_code=409, detail="Статус этого документа обновляет обработчик анализа.")
+    db.add_audit(doc["org_id"], user["id"], "document.status", "document", doc_id, {"status": body.status})
     return DocOut(**doc)
 
 
 @router.delete("/{doc_id}")
 def udalit_dokument(doc_id: str, user: dict = Depends(current_user)):
     doc = _dokument_i_dostup(doc_id, user, "document.delete")
+    db.add_audit(doc["org_id"], user["id"], "document.delete", "document", doc_id, {"name": doc["original_name"]})
     storage.udali_fajl(UPLOAD_DIR / doc["stored_name"])
     db.delete_doc(doc_id)
     return {"ok": True, "deleted": doc_id}

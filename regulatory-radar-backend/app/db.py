@@ -1,6 +1,8 @@
 # db.py — baza RegRadar: polzovateli, organizacii, chlenstvo, sessii, dokumenty
+import json
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timezone
 
 from .config import DB_PATH
@@ -99,6 +101,101 @@ def init_db():
         """
     )
     _migrate_documents()
+    _migrate_orgs()
+    _init_extra_tables()
+
+
+def _migrate_orgs():
+    # novye polya organizacii dobavlyaem na letu
+    cols = [r["name"] for r in (_zapros("PRAGMA table_info(organizations)", fetch="all") or [])]
+    for c in ("country", "industry", "site", "contact_email"):
+        if c not in cols:
+            _zapros(f"ALTER TABLE organizations ADD COLUMN {c} TEXT")
+
+
+def _init_extra_tables():
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS requirements (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            text TEXT,
+            source_name TEXT,
+            source_url TEXT,
+            category TEXT,
+            applicability TEXT,
+            published_at TEXT,
+            effective_at TEXT,
+            status TEXT NOT NULL DEFAULT 'new',
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            requirement_id TEXT,
+            analysis_id TEXT,
+            assignee_id TEXT,
+            created_by TEXT,
+            due_date TEXT,
+            priority TEXT NOT NULL DEFAULT 'medium',
+            status TEXT NOT NULL DEFAULT 'new',
+            created_at TEXT NOT NULL,
+            updated_at TEXT
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id TEXT PRIMARY KEY,
+            org_id TEXT,
+            user_id TEXT,
+            action TEXT NOT NULL,
+            entity_type TEXT,
+            entity_id TEXT,
+            meta TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS invitations (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            email TEXT NOT NULL,
+            role TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            invited_by TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            accepted_at TEXT
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS notifications (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            org_id TEXT,
+            title TEXT NOT NULL,
+            message TEXT,
+            kind TEXT,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
 
 
 def _migrate_documents():
@@ -133,13 +230,26 @@ def get_user_by_email(email: str):
     return dict(row) if row else None
 
 
+def update_display_name(user_id: str, name: str):
+    _zapros("UPDATE users SET display_name = ? WHERE id = ?", (name, user_id))
+
+
+def update_password(user_id: str, password_hash: str):
+    _zapros("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+
+
 # ---------- organizacii ----------
 def create_org(org: dict):
     _zapros(
-        "INSERT INTO organizations (id,name,inn,created_by,created_at) "
-        "VALUES (:id,:name,:inn,:created_by,:created_at)",
-        org,
+        "INSERT INTO organizations (id,name,inn,country,industry,site,contact_email,created_by,created_at) "
+        "VALUES (:id,:name,:inn,:country,:industry,:site,:contact_email,:created_by,:created_at)",
+        {"inn": None, "country": None, "industry": None, "site": None, "contact_email": None, **org},
     )
+
+
+def update_org(org_id: str, fields: dict):
+    allowed = {"name", "inn", "country", "industry", "site", "contact_email"}
+    _update_fields("organizations", "id", org_id, fields, allowed)
 
 
 def get_org(org_id: str):
@@ -254,17 +364,22 @@ def get_doc(doc_id: str):
     return dict(row) if row else None
 
 
-def list_docs(org_id: str):
-    rows = _zapros(
-        """
+def list_docs(org_id: str, status=None, limit=None, offset=0):
+    sql = """
         SELECT id, org_id, uploaded_by, original_name, stored_name, ext, size_bytes, mime,
                status, pages_or_paras, error, analysis_requested, created_at
-        FROM documents WHERE org_id = ? ORDER BY created_at DESC
-        """,
-        (org_id,),
-        fetch="all",
-    )
-    return [dict(r) for r in rows]
+        FROM documents WHERE org_id = ?
+    """
+    params = [org_id]
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    sql += " ORDER BY created_at DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params += [limit, offset]
+    rows = _zapros(sql, tuple(params), fetch="all")
+    return [dict(r) for r in (rows or [])]
 
 
 def set_status(doc_id: str, status: str, error: str | None = None):
@@ -326,3 +441,312 @@ def interrupt_analyses():
 
 def delete_doc(doc_id: str):
     _zapros("DELETE FROM documents WHERE id = ?", (doc_id,))
+
+
+def _update_fields(table: str, key_col: str, key_val, fields: dict, allowed: set):
+    """Bezopasnyj UPDATE: tolko razreshennye kolonki i parametrizaciya."""
+    pairs = {k: v for k, v in fields.items() if k in allowed}
+    if not pairs:
+        return
+    sets = ", ".join(f"{k} = :{k}" for k in pairs)
+    params = dict(pairs)
+    params["_key"] = key_val
+    _zapros(f"UPDATE {table} SET {sets} WHERE {key_col} = :_key", params)
+
+
+# ---------- normativnye trebovaniya (monitoring) ----------
+def create_requirement(req: dict):
+    _zapros(
+        """
+        INSERT INTO requirements
+            (id, title, text, source_name, source_url, category, applicability,
+             published_at, effective_at, status, created_by, created_at, updated_at)
+        VALUES
+            (:id, :title, :text, :source_name, :source_url, :category, :applicability,
+             :published_at, :effective_at, :status, :created_by, :created_at, :updated_at)
+        """,
+        req,
+    )
+
+
+def get_requirement(req_id: str):
+    row = _zapros("SELECT * FROM requirements WHERE id = ?", (req_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def list_requirements(
+    status=None,
+    category=None,
+    q=None,
+    applicability=None,
+    published_from=None,
+    published_to=None,
+    limit=None,
+    offset=0,
+):
+    sql = "SELECT * FROM requirements"
+    where = []
+    params = []
+    if status:
+        where.append("status = ?")
+        params.append(status)
+    if category:
+        where.append("category = ?")
+        params.append(category)
+    if applicability:
+        where.append("applicability = ?")
+        params.append(applicability)
+    if q:
+        where.append("(title LIKE ? OR text LIKE ?)")
+        params += [f"%{q}%", f"%{q}%"]
+    if published_from:
+        where.append("published_at >= ?")
+        params.append(published_from)
+    if published_to:
+        where.append("published_at <= ?")
+        params.append(published_to)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY created_at DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params += [limit, offset]
+    rows = _zapros(sql, tuple(params), fetch="all")
+    return [dict(r) for r in (rows or [])]
+
+
+def update_requirement(req_id: str, fields: dict):
+    allowed = {
+        "title", "text", "source_name", "source_url", "category",
+        "applicability", "published_at", "effective_at", "status", "updated_at",
+    }
+    _update_fields("requirements", "id", req_id, fields, allowed)
+
+
+def delete_requirement(req_id: str):
+    _zapros("DELETE FROM requirements WHERE id = ?", (req_id,))
+
+
+# ---------- zadachi (plan dejstvij) ----------
+def _task_select():
+    return """
+        SELECT t.*, u.email AS assignee_email, u.display_name AS assignee_name
+        FROM tasks t
+        LEFT JOIN users u ON u.id = t.assignee_id
+    """
+
+
+def create_task(task: dict):
+    _zapros(
+        """
+        INSERT INTO tasks
+            (id, org_id, title, description, requirement_id, analysis_id, assignee_id,
+             created_by, due_date, priority, status, created_at, updated_at)
+        VALUES
+            (:id, :org_id, :title, :description, :requirement_id, :analysis_id, :assignee_id,
+             :created_by, :due_date, :priority, :status, :created_at, :updated_at)
+        """,
+        {
+            "description": None,
+            "requirement_id": None,
+            "analysis_id": None,
+            "assignee_id": None,
+            "due_date": None,
+            "priority": "medium",
+            "status": "new",
+            **task,
+        },
+    )
+
+
+def get_task(task_id: str):
+    row = _zapros(_task_select() + " WHERE t.id = ?", (task_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def list_tasks(org_id, status=None, assignee_id=None, limit=None, offset=0):
+    sql = _task_select() + " WHERE t.org_id = ?"
+    params = [org_id]
+    if status:
+        sql += " AND t.status = ?"
+        params.append(status)
+    if assignee_id:
+        sql += " AND t.assignee_id = ?"
+        params.append(assignee_id)
+    sql += " ORDER BY t.created_at DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params += [limit, offset]
+    rows = _zapros(sql, tuple(params), fetch="all")
+    return [dict(r) for r in (rows or [])]
+
+
+def update_task(task_id: str, fields: dict):
+    allowed = {
+        "title", "description", "requirement_id", "analysis_id", "assignee_id",
+        "due_date", "priority", "status", "updated_at",
+    }
+    _update_fields("tasks", "id", task_id, fields, allowed)
+
+
+def delete_task(task_id: str):
+    _zapros("DELETE FROM tasks WHERE id = ?", (task_id,))
+
+
+# ---------- audit ----------
+def add_audit(org_id, user_id, action, entity_type=None, entity_id=None, meta=None):
+    aid = uuid.uuid4().hex
+    _zapros(
+        "INSERT INTO audit_log (id,org_id,user_id,action,entity_type,entity_id,meta,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (
+            aid,
+            org_id,
+            user_id,
+            action,
+            entity_type,
+            entity_id,
+            json.dumps(meta or {}, ensure_ascii=False),
+            sejchas_utc(),
+        ),
+    )
+    return aid
+
+
+def list_audit(org_id, action=None, limit=50, offset=0):
+    sql = "SELECT * FROM audit_log WHERE org_id = ?"
+    params = [org_id]
+    if action:
+        sql += " AND action = ?"
+        params.append(action)
+    sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    params += [limit, offset]
+    rows = _zapros(sql, tuple(params), fetch="all") or []
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["meta"] = json.loads(d["meta"]) if d.get("meta") else None
+        except Exception:
+            d["meta"] = None
+        out.append(d)
+    return out
+
+
+# ---------- priglasheniya ----------
+def create_invitation(inv: dict):
+    _zapros(
+        """
+        INSERT INTO invitations
+            (id, org_id, email, role, token_hash, invited_by, status, expires_at, created_at)
+        VALUES
+            (:id, :org_id, :email, :role, :token_hash, :invited_by, :status, :expires_at, :created_at)
+        """,
+        inv,
+    )
+
+
+def get_invitation(inv_id: str):
+    row = _zapros("SELECT * FROM invitations WHERE id = ?", (inv_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def get_invitation_by_token_hash(token_hash: str):
+    row = _zapros("SELECT * FROM invitations WHERE token_hash = ?", (token_hash,), fetch="one")
+    return dict(row) if row else None
+
+
+def list_invitations(org_id: str):
+    rows = _zapros(
+        "SELECT * FROM invitations WHERE org_id = ? ORDER BY created_at DESC",
+        (org_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]
+
+
+def list_invitations_by_email(email: str):
+    rows = _zapros(
+        "SELECT * FROM invitations WHERE email = ? AND status = 'pending' ORDER BY created_at DESC",
+        (email.lower(),),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]
+
+
+def update_invitation_status(inv_id: str, status: str, accepted_at: str | None = None):
+    _zapros(
+        "UPDATE invitations SET status = ?, accepted_at = ? WHERE id = ?",
+        (status, accepted_at, inv_id),
+    )
+
+
+def delete_invitation(inv_id: str):
+    _zapros("DELETE FROM invitations WHERE id = ?", (inv_id,))
+
+
+# ---------- uvedomleniya ----------
+def add_notification(user_id: str, org_id, title: str, message=None, kind=None):
+    nid = uuid.uuid4().hex
+    _zapros(
+        "INSERT INTO notifications (id,user_id,org_id,title,message,kind,is_read,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (nid, user_id, org_id, title, message, kind, 0, sejchas_utc()),
+    )
+    return nid
+
+
+def list_notifications(user_id: str, unread_only=False, limit=50, offset=0):
+    sql = "SELECT * FROM notifications WHERE user_id = ?"
+    params = [user_id]
+    if unread_only:
+        sql += " AND is_read = 0"
+    sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    params += [limit, offset]
+    rows = _zapros(sql, tuple(params), fetch="all") or []
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["is_read"] = bool(d.get("is_read"))
+        out.append(d)
+    return out
+
+
+def get_notification(notif_id: str):
+    row = _zapros("SELECT * FROM notifications WHERE id = ?", (notif_id,), fetch="one")
+    if not row:
+        return None
+    d = dict(row)
+    d["is_read"] = bool(d.get("is_read"))
+    return d
+
+
+def mark_notification_read(notif_id: str):
+    _zapros("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+
+
+def mark_all_notifications_read(user_id: str):
+    _zapros("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0", (user_id,))
+
+
+# ---------- otchety ----------
+def count_by_status(table: str, org_id=None):
+    if org_id is not None:
+        rows = _zapros(
+            f"SELECT status, COUNT(*) AS c FROM {table} WHERE org_id = ? GROUP BY status",
+            (org_id,),
+            fetch="all",
+        )
+    else:
+        rows = _zapros(f"SELECT status, COUNT(*) AS c FROM {table} GROUP BY status", fetch="all")
+    return {r["status"]: r["c"] for r in (rows or [])}
+
+
+def list_docs_with_reports(org_id: str):
+    rows = _zapros(
+        "SELECT id, original_name, analysis_report FROM documents "
+        "WHERE org_id = ? AND analysis_report IS NOT NULL",
+        (org_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]

@@ -1,12 +1,26 @@
 # router_orgs.py — organizacii, uchastniki, roli i prava
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from . import db, security
 from .deps import check_perm, current_user, membership_or_403
-from .schemas import MemberIn, MemberOut, OrgIn, OrgOut, RoleIn
+from .schemas import AuditOut, MemberIn, MemberOut, OrgIn, OrgOut, OrgUpdate, RoleIn
 from .security import ROLES
 
 router = APIRouter(prefix="/api/orgs", tags=["orgs"])
+
+
+def _org_out(org: dict, role: str | None = None) -> OrgOut:
+    return OrgOut(
+        id=org["id"],
+        name=org["name"],
+        inn=org.get("inn"),
+        country=org.get("country"),
+        industry=org.get("industry"),
+        site=org.get("site"),
+        contact_email=org.get("contact_email"),
+        created_at=org["created_at"],
+        role=role,
+    )
 
 
 @router.post("", response_model=OrgOut, status_code=201)
@@ -19,13 +33,18 @@ def sozdat_organizaciyu(body: OrgIn, user: dict = Depends(current_user)):
         "id": security.novyj_id(),
         "name": imya,
         "inn": (body.inn or "").strip() or None,
+        "country": (body.country or "").strip() or None,
+        "industry": (body.industry or "").strip() or None,
+        "site": (body.site or "").strip() or None,
+        "contact_email": (body.contact_email or "").strip() or None,
         "created_by": user["id"],
         "created_at": db.sejchas_utc(),
     }
     db.create_org(org)
     # sozdatel srazu stanovitsya adminom organizacii
     db.add_membership(user["id"], org["id"], "admin")
-    return OrgOut(**org, role="admin")
+    db.add_audit(org["id"], user["id"], "org.create", "organization", org["id"], {"name": org["name"]})
+    return _org_out(org, role="admin")
 
 
 @router.get("", response_model=list[OrgOut])
@@ -39,7 +58,40 @@ def poluchit_organizaciyu(org_id: str, user: dict = Depends(current_user)):
     if not org:
         raise HTTPException(status_code=404, detail="Organizaciya ne najdena")
     m = membership_or_403(org_id, user)
-    return OrgOut(**org, role=m["role"])
+    return _org_out(org, role=m["role"])
+
+
+@router.patch("/{org_id}", response_model=OrgOut)
+def obnovit_organizaciyu(org_id: str, body: OrgUpdate, user: dict = Depends(current_user)):
+    check_perm(user, org_id, "org.manage")
+    org = db.get_org(org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organizaciya ne najdena")
+
+    fields = body.model_dump(exclude_unset=True)
+    if "name" in fields:
+        nm = (fields["name"] or "").strip()
+        if len(nm) < 2:
+            raise HTTPException(status_code=422, detail="Nazvanie organizacii slishkom korotkoe")
+        fields["name"] = nm
+    if fields:
+        db.update_org(org_id, fields)
+        db.add_audit(org_id, user["id"], "org.update", "organization", org_id, {"fields": sorted(fields)})
+
+    m = membership_or_403(org_id, user)
+    return _org_out(db.get_org(org_id), role=m["role"])
+
+
+@router.get("/{org_id}/audit", response_model=list[AuditOut])
+def zhurnal_dejstvij(
+    org_id: str,
+    action: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: dict = Depends(current_user),
+):
+    check_perm(user, org_id, "audit.read")
+    return [AuditOut(**a) for a in db.list_audit(org_id, action=action, limit=limit, offset=offset)]
 
 
 @router.get("/{org_id}/members", response_model=list[MemberOut])
@@ -69,6 +121,22 @@ def dobavit_uchastnika(org_id: str, body: MemberIn, user: dict = Depends(current
         raise HTTPException(status_code=409, detail="Polzovatel uzhe uchastnik organizacii")
 
     db.add_membership(drug["id"], org_id, body.role)
+    org = db.get_org(org_id)
+    db.add_notification(
+        drug["id"],
+        org_id,
+        "Вы добавлены в организацию",
+        f"{org['name'] if org else org_id}: роль {body.role}",
+        "member_added",
+    )
+    db.add_audit(
+        org_id,
+        user["id"],
+        "member.add",
+        "user",
+        drug["id"],
+        {"email": drug["email"], "role": body.role},
+    )
     return MemberOut(
         user_id=drug["id"],
         email=drug["email"],
@@ -93,8 +161,17 @@ def smenit_rol(org_id: str, user_id: str, body: RoleIn, user: dict = Depends(cur
     if target["role"] == "admin" and body.role != "admin" and db.count_admins(org_id) <= 1:
         raise HTTPException(status_code=409, detail="Nelzya ubrat poslednego admina")
 
-    db.update_member_role(user_id, org_id, body.role)
     drug = db.get_user(user_id)
+    db.update_member_role(user_id, org_id, body.role)
+    db.add_notification(user_id, org_id, "Изменена роль", f"Новая роль: {body.role}", "member_role")
+    db.add_audit(
+        org_id,
+        user["id"],
+        "member.role",
+        "user",
+        user_id,
+        {"email": drug.get("email") if drug else None, "old": target["role"], "new": body.role},
+    )
     return MemberOut(
         user_id=user_id,
         email=drug["email"],
@@ -113,4 +190,12 @@ def udalit_uchastnika(org_id: str, user_id: str, user: dict = Depends(current_us
         raise HTTPException(status_code=409, detail="Nelzya udalit poslednego admina")
 
     db.remove_member(user_id, org_id)
+    db.add_notification(
+        user_id,
+        org_id,
+        "Доступ к организации прекращён",
+        "Вы удалены из организации",
+        "member_removed",
+    )
+    db.add_audit(org_id, user["id"], "member.remove", "user", user_id, {"role": target["role"]})
     return {"ok": True, "removed": user_id}

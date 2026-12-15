@@ -7,7 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import db, storage
 from .router_auth import router as auth_router
 from .router_docs import router as docs_router
+from .router_invitations import router as invitations_router
+from .router_notifications import router as notifications_router
 from .router_orgs import router as orgs_router
+from .router_reports import router as reports_router
+from .router_requirements import router as requirements_router
+from .router_tasks import router as tasks_router
 
 
 @asynccontextmanager
@@ -35,6 +40,11 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(docs_router)
+app.include_router(requirements_router)
+app.include_router(tasks_router)
+app.include_router(reports_router)
+app.include_router(invitations_router)
+app.include_router(notifications_router)
 
 
 @app.get("/health")

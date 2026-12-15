@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from . import db, security
 from .config import SESSION_TTL_HOURS
 from .deps import current_user, vzyat_token
-from .schemas import LoginIn, MeOut, RegisterIn, TokenOut, UserOut
+from .schemas import LoginIn, MeOut, PasswordChangeIn, ProfileUpdate, RegisterIn, TokenOut, UserOut
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -70,3 +70,22 @@ def vyhod(request: Request, user: dict = Depends(current_user)):
 def ya(user: dict = Depends(current_user)):
     orgs = db.list_user_orgs(user["id"])
     return MeOut(user=_user_out(user), organizations=orgs)
+
+
+@router.patch("/me", response_model=UserOut)
+def obnovit_profil(body: ProfileUpdate, user: dict = Depends(current_user)):
+    imya = (body.display_name or "").strip()
+    if not imya:
+        raise HTTPException(status_code=422, detail="Imya ne mozhet byt pustym")
+    db.update_display_name(user["id"], imya)
+    return _user_out(db.get_user(user["id"]))
+
+
+@router.post("/change-password")
+def smenit_parol(body: PasswordChangeIn, user: dict = Depends(current_user)):
+    if not security.proverit_parol(body.old_password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Nevernyj tekuschij parol")
+    if len(body.new_password or "") < 6:
+        raise HTTPException(status_code=422, detail="Novyj parol dolzhen byt ne koroche 6 simvolov")
+    db.update_password(user["id"], security.hesh_parol(body.new_password))
+    return {"ok": True}

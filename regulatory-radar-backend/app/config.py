@@ -41,3 +41,13 @@ AI_BASE_URL = os.environ.get("AI_BASE_URL", "").strip().rstrip("/") or "https://
 AI_MODEL = os.environ.get("AI_MODEL", "").strip() or "GigaChat-2-Pro"
 AI_SCOPE = os.environ.get("AI_SCOPE", "").strip() or "GIGACHAT_API_PERS"
 AI_CA_BUNDLE = os.environ.get("AI_CA_BUNDLE", "").strip()
+
+# statusy normativnogo trebovaniya (monitoring)
+REQUIREMENT_STATUSES = ("new", "reviewing", "processed")
+
+# statusy i prioritety zadach (plan dejstvij)
+TASK_STATUSES = ("new", "in_progress", "review", "done")
+TASK_PRIORITIES = ("low", "medium", "high")
+
+# skolko zhivet priglashenie v dnyah
+INVITATION_TTL_DAYS = int(os.environ.get("RADAR_INVITE_TTL_D", 7))

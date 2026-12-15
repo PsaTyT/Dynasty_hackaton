@@ -71,3 +71,20 @@ def require_perm(perm: str):
         return user
 
     return dep
+
+
+def user_has_perm_anywhere(user: dict, perm: str) -> bool:
+    """Est li pravo hotya by v odnoj organizacii polzovatelya (dlya globalnyh sushnostej)."""
+    for org in db.list_user_orgs(user["id"]):
+        if perm in ROLE_PERMS.get(org.get("role") or "", set()):
+            return True
+    return False
+
+
+def require_perm_anywhere(perm: str):
+    def dep(user: dict = Depends(current_user)):
+        if not user_has_perm_anywhere(user, perm):
+            raise HTTPException(status_code=403, detail=f"Nedostatochno prav: {perm}")
+        return user
+
+    return dep

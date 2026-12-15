@@ -38,12 +38,29 @@ class MeOut(BaseModel):
 class OrgIn(BaseModel):
     name: str
     inn: Optional[str] = None
+    country: Optional[str] = None
+    industry: Optional[str] = None
+    site: Optional[str] = None
+    contact_email: Optional[str] = None
+
+
+class OrgUpdate(BaseModel):
+    name: Optional[str] = None
+    inn: Optional[str] = None
+    country: Optional[str] = None
+    industry: Optional[str] = None
+    site: Optional[str] = None
+    contact_email: Optional[str] = None
 
 
 class OrgOut(BaseModel):
     id: str
     name: str
     inn: Optional[str] = None
+    country: Optional[str] = None
+    industry: Optional[str] = None
+    site: Optional[str] = None
+    contact_email: Optional[str] = None
     created_at: str
     role: Optional[str] = None
 
@@ -161,3 +178,163 @@ class DocumentReport(BaseModel):
     document_checks: list[DocumentCheck] = Field(default_factory=list)
     dates: list[DateMention] = Field(default_factory=list)
     legal_references: list[LegalReference] = Field(default_factory=list)
+
+
+# ---------- normativnye trebovaniya (monitoring) ----------
+RequirementStatus = Literal["new", "reviewing", "processed"]
+
+
+class RequirementIn(BaseModel):
+    title: str
+    text: Optional[str] = None
+    source_name: Optional[str] = None
+    source_url: Optional[str] = None
+    category: Optional[str] = None
+    applicability: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_at: Optional[str] = None
+    status: RequirementStatus = "new"
+
+
+class RequirementUpdate(BaseModel):
+    title: Optional[str] = None
+    text: Optional[str] = None
+    source_name: Optional[str] = None
+    source_url: Optional[str] = None
+    category: Optional[str] = None
+    applicability: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_at: Optional[str] = None
+    status: Optional[RequirementStatus] = None
+
+
+class RequirementOut(BaseModel):
+    id: str
+    title: str
+    text: Optional[str] = None
+    source_name: Optional[str] = None
+    source_url: Optional[str] = None
+    category: Optional[str] = None
+    applicability: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_at: Optional[str] = None
+    status: str
+    created_by: Optional[str] = None
+    created_at: str
+    updated_at: Optional[str] = None
+
+
+# ---------- zadachi (plan dejstvij) ----------
+TaskStatus = Literal["new", "in_progress", "review", "done"]
+TaskPriority = Literal["low", "medium", "high"]
+
+
+class TaskIn(BaseModel):
+    title: str
+    description: Optional[str] = None
+    requirement_id: Optional[str] = None
+    analysis_id: Optional[str] = None
+    assignee_id: Optional[str] = None
+    due_date: Optional[str] = None
+    priority: TaskPriority = "medium"
+    status: TaskStatus = "new"
+
+
+class TaskUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    requirement_id: Optional[str] = None
+    analysis_id: Optional[str] = None
+    assignee_id: Optional[str] = None
+    due_date: Optional[str] = None
+    priority: Optional[TaskPriority] = None
+    status: Optional[TaskStatus] = None
+
+
+class TaskOut(BaseModel):
+    id: str
+    org_id: str
+    title: str
+    description: Optional[str] = None
+    requirement_id: Optional[str] = None
+    analysis_id: Optional[str] = None
+    assignee_id: Optional[str] = None
+    assignee_email: Optional[str] = None
+    assignee_name: Optional[str] = None
+    created_by: Optional[str] = None
+    due_date: Optional[str] = None
+    priority: str
+    status: str
+    created_at: str
+    updated_at: Optional[str] = None
+
+
+# ---------- audit ----------
+class AuditOut(BaseModel):
+    id: str
+    org_id: Optional[str] = None
+    user_id: Optional[str] = None
+    action: str
+    entity_type: Optional[str] = None
+    entity_id: Optional[str] = None
+    meta: Optional[dict] = None
+    created_at: str
+
+
+# ---------- priglasheniya ----------
+class InvitationIn(BaseModel):
+    email: str
+    role: str = "viewer"
+
+
+class InvitationOut(BaseModel):
+    id: str
+    org_id: str
+    email: str
+    role: str
+    status: str
+    invited_by: Optional[str] = None
+    expires_at: str
+    created_at: str
+    accepted_at: Optional[str] = None
+
+
+class InvitationCreated(InvitationOut):
+    token: str
+
+
+class InvitationAccept(BaseModel):
+    token: str
+
+
+# ---------- uvedomleniya ----------
+class NotificationOut(BaseModel):
+    id: str
+    user_id: str
+    org_id: Optional[str] = None
+    title: str
+    message: Optional[str] = None
+    kind: Optional[str] = None
+    is_read: bool = False
+    created_at: str
+
+
+# ---------- otchety ----------
+class ReportSummary(BaseModel):
+    org_id: str
+    generated_at: str
+    members: int
+    documents: dict
+    analyses: dict
+    requirements: dict
+    tasks: dict
+
+
+# ---------- profil ----------
+class ProfileUpdate(BaseModel):
+    display_name: Optional[str] = None
+
+
+class PasswordChangeIn(BaseModel):
+    old_password: str
+    new_password: str
