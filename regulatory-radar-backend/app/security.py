@@ -13,6 +13,8 @@ ROLE_PERMS = {
         "member.manage",
         "audit.read",
         "invitation.manage",
+        "source.read",
+        "source.manage",
         "document.upload",
         "document.read",
         "document.update",
@@ -24,6 +26,8 @@ ROLE_PERMS = {
         "report.read",
     },
     "analyst": {
+        "source.read",
+        "source.manage",
         "document.upload",
         "document.read",
         "document.update",
@@ -35,6 +39,7 @@ ROLE_PERMS = {
         "report.read",
     },
     "manager": {
+        "source.read",
         "document.read",
         "document.update",
         "requirement.read",
@@ -43,6 +48,7 @@ ROLE_PERMS = {
         "report.read",
     },
     "viewer": {
+        "source.read",
         "document.read",
         "requirement.read",
         "task.read",

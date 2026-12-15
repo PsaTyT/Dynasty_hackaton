@@ -3,10 +3,22 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from . import db, security
-from .config import SESSION_TTL_HOURS
+from . import db, mailer, security
+from .config import AUTH_TOKEN_TTL_HOURS, FRONTEND_URL, SESSION_TTL_HOURS
 from .deps import current_user, vzyat_token
-from .schemas import LoginIn, MeOut, PasswordChangeIn, ProfileUpdate, RegisterIn, TokenOut, UserOut
+from .schemas import (
+    ForgotPasswordIn,
+    LoginIn,
+    MeOut,
+    PasswordChangeIn,
+    ProfileUpdate,
+    RegisterIn,
+    ResetPasswordIn,
+    TokenIssuedOut,
+    TokenOut,
+    UserOut,
+    VerifyEmailIn,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -18,11 +30,33 @@ def _novaya_sessiya(user_id: str) -> str:
     return token
 
 
+def _novyj_auth_token(user_id: str, purpose: str) -> str:
+    token = security.novyj_token()
+    db.delete_auth_tokens(user_id, purpose)
+    db.create_auth_token(
+        {
+            "id": security.novyj_id(),
+            "user_id": user_id,
+            "token_hash": security.hesh_token(token),
+            "purpose": purpose,
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=AUTH_TOKEN_TTL_HOURS)).isoformat(),
+            "created_at": db.sejchas_utc(),
+        }
+    )
+    return token
+
+
+def _token_dlya_otvetu(token: str) -> str | None:
+    # v dev-rezhime (SMTP ne nastroyen) vozvraschaem token frontu, chtoby mozhno bylo proverit
+    return None if mailer.mailer_nastroen() else token
+
+
 def _user_out(user: dict) -> UserOut:
     return UserOut(
         id=user["id"],
         email=user["email"],
         display_name=user.get("display_name"),
+        email_verified=bool(user.get("email_verified")),
         created_at=user["created_at"],
     )
 
@@ -45,8 +79,20 @@ def registraciya(body: RegisterIn):
         "created_at": db.sejchas_utc(),
     }
     db.create_user(user)
+
+    verify_token = _novyj_auth_token(user["id"], "verify_email")
+    mailer.otpravit_pismo(
+        user["email"],
+        "RegRadar — подтвердите электронную почту",
+        f"Здравствуйте! Подтвердите email по ссылке: {FRONTEND_URL}/verify-email?token={verify_token}",
+    )
+
     token = _novaya_sessiya(user["id"])
-    return TokenOut(token=token, user=_user_out(user))
+    return TokenOut(
+        token=token,
+        user=_user_out(user),
+        email_verification_token=_token_dlya_otvetu(verify_token),
+    )
 
 
 @router.post("/login", response_model=TokenOut)
@@ -88,4 +134,66 @@ def smenit_parol(body: PasswordChangeIn, user: dict = Depends(current_user)):
     if len(body.new_password or "") < 6:
         raise HTTPException(status_code=422, detail="Novyj parol dolzhen byt ne koroche 6 simvolov")
     db.update_password(user["id"], security.hesh_parol(body.new_password))
+    return {"ok": True}
+
+
+@router.post("/verify-email")
+def podtverdit_pochty(body: VerifyEmailIn):
+    row = db.get_auth_token(security.hesh_token(body.token), "verify_email")
+    if not row:
+        raise HTTPException(status_code=404, detail="Token not found")
+    if row.get("used_at"):
+        raise HTTPException(status_code=409, detail="Token already used")
+    if row["expires_at"] < db.sejchas_utc():
+        raise HTTPException(status_code=410, detail="Token expired")
+    db.mark_email_verified(row["user_id"])
+    db.mark_auth_token_used(row["id"], db.sejchas_utc())
+    return {"ok": True}
+
+
+@router.post("/resend-verification", response_model=TokenIssuedOut)
+def pereotpravit_pismo(user: dict = Depends(current_user)):
+    if user.get("email_verified"):
+        return TokenIssuedOut(message="Email uzhe podtverzhden")
+    token = _novyj_auth_token(user["id"], "verify_email")
+    mailer.otpravit_pismo(
+        user["email"],
+        "RegRadar — подтвердите электронную почту",
+        f"Подтвердите email: {FRONTEND_URL}/verify-email?token={token}",
+    )
+    return TokenIssuedOut(message="Pismo otpravleno", dev_token=_token_dlya_otvetu(token))
+
+
+@router.post("/forgot-password", response_model=TokenIssuedOut)
+def zabyl_parol(body: ForgotPasswordIn):
+    pochta = (body.email or "").strip().lower()
+    user = db.get_user_by_email(pochta)
+    if not user:
+        return TokenIssuedOut(message="Esli email zaregistrirovan, pismo otpravleno")
+    token = _novyj_auth_token(user["id"], "reset_password")
+    mailer.otpravit_pismo(
+        pochta,
+        "RegRadar — сброс пароля",
+        f"Сброс пароля: {FRONTEND_URL}/reset-password?token={token}",
+    )
+    return TokenIssuedOut(
+        message="Esli email zaregistrirovan, pismo otpravleno",
+        dev_token=_token_dlya_otvetu(token),
+    )
+
+
+@router.post("/reset-password")
+def sbrosit_parol(body: ResetPasswordIn):
+    row = db.get_auth_token(security.hesh_token(body.token), "reset_password")
+    if not row:
+        raise HTTPException(status_code=404, detail="Token not found")
+    if row.get("used_at"):
+        raise HTTPException(status_code=409, detail="Token already used")
+    if row["expires_at"] < db.sejchas_utc():
+        raise HTTPException(status_code=410, detail="Token expired")
+    if len(body.new_password or "") < 6:
+        raise HTTPException(status_code=422, detail="Novyj parol dolzhen byt ne koroche 6 simvolov")
+    db.update_password(row["user_id"], security.hesh_parol(body.new_password))
+    db.mark_auth_token_used(row["id"], db.sejchas_utc())
+    db.delete_user_sessions(row["user_id"])
     return {"ok": True}

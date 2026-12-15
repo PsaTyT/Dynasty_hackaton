@@ -5,27 +5,30 @@ REST API для веб-приложения «Регуляторный рада�
 
 Бэкенд извлекает текст, сверяет даты и реквизиты, анализирует условия в GigaChat 2 Pro
 и сохраняет отчёт с фрагментами документа. Также ведёт организации, роли, нормативные
-требования, задачи, отчёты, приглашения, уведомления и журнал действий.
+требования, задачи, отчёты, приглашения, уведомления и журнал действий, собирает
+публикации из RSS/Atom/JSON-источников по расписанию, отправляет письма и экспортирует
+сводный отчёт в PDF.
 
 ## Что входит в бэкенд
 
 - регистрация и вход пользователя (пароли PBKDF2, сессионные токены в БД), профиль, смена пароля;
+- подтверждение email, сброс пароля, приглашения по одноразовому токену; письма через SMTP или `outbox.log`;
 - регистрация организации (создатель становится `admin`), поля компании, участники и роли;
 - система ролей и прав (RBAC): `admin`, `analyst`, `manager`, `viewer`;
 - документы организации (PDF, DOC, DOCX): проверки формата/размера/читаемости, хранение, БД, статусы;
 - GigaChat-анализ документа и JSON-отчёт (`document_analysis.py`, `ai_client.py`);
+- мониторинг источников (RSS/Atom/JSON): CRUD, расписание, ручная проверка, дедупликация;
 - нормативные требования (мониторинг): CRUD, фильтры и поиск;
 - задачи (план действий): ответственный, срок, приоритет, статусы;
-- сводные отчёты по организации;
-- приглашения в организацию по одноразовому токену;
-- уведомления и журнал аудита;
+- сводные отчёты по организации (JSON и PDF);
+- уведомления (включая готовность анализа и новые публикации) и журнал аудита;
 - CORS и REST/JSON — рассчитано на отдельный веб-фронт.
 
 ## Чего НЕТ в бэкенде (зона ИИ и фронта)
 
 - HTML/JS-интерфейс — фронтенд;
-- семантический индекс нормативных актов и классификация публикаций — зона ИИ;
-- автоматический сбор публикаций из внешних источников и планировщик — следующий этап;
+- семантический анализ/RAG и классификация публикаций — зона ИИ;
+- парсинг HTML-страниц источников (поддерживаются RSS/Atom/JSON);
 - OCR сканированных PDF — следующий этап.
 
 ## Структура репозитория
@@ -44,10 +47,14 @@ regulatory-radar-backend/
 │   ├── router_orgs.py   # /api/orgs: организации, участники, роли, журнал аудита
 │   ├── router_docs.py   # /api/documents: загрузка, список, скачивание, статус, анализ, отчёт
 │   ├── router_requirements.py  # /api/requirements: нормативные требования (мониторинг)
+│   ├── router_sources.py  # /api/sources: источники мониторинга и ручная проверка
 │   ├── router_tasks.py  # /api/tasks: задачи и назначение ответственных
-│   ├── router_reports.py # /api/reports: сводка по организации
+│   ├── router_reports.py # /api/reports: сводка по организации (JSON и PDF)
 │   ├── router_invitations.py # приглашения по токену
 │   ├── router_notifications.py # уведомления пользователя
+│   ├── monitoring.py    # RSS/Atom/JSON-парсер, проверка источников, планировщик
+│   ├── mailer.py        # отправка писем (SMTP) или outbox.log
+│   ├── pdf_report.py    # генерация сводного PDF-отчёта
 │   ├── checks.py        # проверки формата/размера/читаемости файла
 │   ├── storage.py       # хранение файлов в uploads/, временные файлы
 │   ├── ai_client.py     # GigaChat API и структурированные ответы
@@ -78,7 +85,8 @@ regulatory-radar-backend/
 - `check_perm(user, org_id, perm)` — членство в организации + право роли, иначе `403`.
 - `require_perm_anywhere` — право хотя бы в одной организации (для глобальных требований).
 
-**`router_auth.py`** — регистрация, вход, выход, `/me`, `PATCH /me` (имя), смена пароля.
+**`router_auth.py`** — регистрация, вход, выход, `/me`, `PATCH /me` (имя), смена пароля;
+подтверждение email, переотправка письма, сброс пароля (токены в `auth_tokens`).
 
 **`router_orgs.py`** — создание организации (создатель = `admin`), поля компании
 (`name`, `inn`, `country`, `industry`, `site`, `contact_email`), `PATCH` настроек,
@@ -106,13 +114,27 @@ regulatory-radar-backend/
 `membership`. Токен показывается один раз (отправка писем — следующий этап).
 
 **`router_notifications.py`** — уведомления пользователя: назначение задачи,
-добавление/смена роли/удаление из организации, принятие приглашения; отметка
-«прочитано».
+добавление/смена роли/удаление из организации, принятие приглашения, готовность
+анализа документа, новые публикации из источников; отметка «прочитано».
+
+**`router_sources.py` / `monitoring.py`** — источники мониторинга: CRUD, ручная
+проверка, парсинг RSS/Atom/JSON, дедупликация по `external_id`, уведомление
+admin/analyst о новых публикациях. Планировщик (фоновый поток) проверяет активные
+источники по `interval_hours`; включается переменной `RADAR_MONITORING_SCHEDULER`.
+
+**`mailer.py`** — отправка писем через SMTP (переменные `SMTP_*`); если SMTP не задан,
+письма пишутся в `outbox.log`. Используется для приглашений, подтверждения email и
+сброса пароля.
+
+**`pdf_report.py`** — генерация сводного отчёта в PDF (reportlab, встроенный шрифт с
+кириллицей).
 
 **`db.py`** — SQLite, миграции на лету: колонки `documents` (`org_id`, `uploaded_by`,
-`analysis_requested`, `analysis_report`) и `organizations` (`country`, `industry`,
-`site`, `contact_email`). Таблицы: `users`, `organizations`, `memberships`, `sessions`,
-`documents`, `requirements`, `tasks`, `audit_log`, `invitations`, `notifications`.
+`analysis_requested`, `analysis_report`), `organizations` (`country`, `industry`,
+`site`, `contact_email`), `users` (`email_verified`), `requirements` (`source_id`,
+`external_id`). Таблицы: `users`, `organizations`, `memberships`, `sessions`,
+`documents`, `requirements`, `tasks`, `audit_log`, `invitations`, `notifications`,
+`sources`, `auth_tokens`.
 
 **`checks.py` / `storage.py`** — проверки файла и хранение в `uploads/{id}.{ext}`.
 
@@ -158,6 +180,10 @@ py -3.14 -m venv .venv
 | GET | `/api/auth/me` | текущий пользователь + его организации |
 | PATCH | `/api/auth/me` | изменить имя: `{display_name}` |
 | POST | `/api/auth/change-password` | смена пароля: `{old_password, new_password}` |
+| POST | `/api/auth/verify-email` | подтвердить email: `{token}` |
+| POST | `/api/auth/resend-verification` | переотправить подтверждение |
+| POST | `/api/auth/forgot-password` | запросить сброс пароля: `{email}` |
+| POST | `/api/auth/reset-password` | сбросить пароль: `{token, new_password}` |
 
 ### Организации, участники, приглашения, аудит
 
@@ -201,6 +227,17 @@ py -3.14 -m venv .venv
 | PATCH | `/api/requirements/{id}` | requirement.manage | изменить/сменить статус |
 | DELETE | `/api/requirements/{id}` | requirement.manage | удалить |
 
+### Источники мониторинга
+
+| Метод | Путь | Право | Назначение |
+| --- | --- | --- | --- |
+| POST | `/api/sources?org_id=` | source.manage | добавить источник RSS/Atom/JSON: `{name, url, category?, applicability?, interval_hours?}` |
+| GET | `/api/sources?org_id=` | source.read | список источников |
+| GET | `/api/sources/{id}` | source.read | источник по ID |
+| PATCH | `/api/sources/{id}` | source.manage | изменить источник |
+| DELETE | `/api/sources/{id}` | source.manage | удалить источник |
+| POST | `/api/sources/{id}/check` | source.manage | проверить источник сейчас и создать требования |
+
 ### Задачи (план действий)
 
 | Метод | Путь | Право | Назначение |
@@ -215,7 +252,8 @@ py -3.14 -m venv .venv
 
 | Метод | Путь | Право | Назначение |
 | --- | --- | --- | --- |
-| GET | `/api/reports/summary?org_id=` | report.read | сводка по организации |
+| GET | `/api/reports/summary?org_id=` | report.read | сводка по организации (JSON) |
+| GET | `/api/reports/summary.pdf?org_id=` | report.read | сводка по организации (PDF-файл) |
 | GET | `/api/notifications` | — | мои уведомления (`unread_only`) |
 | PATCH | `/api/notifications/{id}/read` | — | отметить прочитанным |
 | POST | `/api/notifications/read-all` | — | прочитать все |
@@ -228,6 +266,8 @@ py -3.14 -m venv .venv
 | member.manage (участники) | ✓ | — | — | — |
 | invitation.manage | ✓ | — | — | — |
 | audit.read | ✓ | — | — | — |
+| source.read | ✓ | ✓ | ✓ | ✓ |
+| source.manage | ✓ | ✓ | — | — |
 | document.upload | ✓ | ✓ | — | — |
 | document.read | ✓ | ✓ | ✓ | ✓ |
 | document.update (статус, анализ) | ✓ | ✓ | ✓ | — |
@@ -249,6 +289,8 @@ COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерф
 - **Требование:** `new` / `reviewing` / `processed`.
 - **Задача:** `new` / `in_progress` / `review` / `done`; приоритет `low` / `medium` / `high`.
 - **Приглашение:** `pending` → `accepted` / `expired` (срок по умолчанию 7 дней).
+- **Источник:** `last_status` = `ok` / `error` (последняя проверка).
+- **Email:** флаг `email_verified` у пользователя; токены подтверждения/сброса живут `RADAR_AUTH_TOKEN_TTL_H` часов.
 
 Фоновый обработчик анализа обновляет статус документа и сохраняет JSON-отчёт в SQLite.
 После перезапуска незавершённые проверки получают статус `failed`, их можно повторить.
@@ -259,9 +301,9 @@ COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерф
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-39 тестов, сеть не нужна. Используются временные пути через env
+49 тестов, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
-Новые возможности проверяются в `tests/test_features.py`.
+Новые возможности проверяются в `tests/test_features.py` и `tests/test_stage2.py`.
 
 ## Подключение GigaChat
 
@@ -295,14 +337,14 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 - Из DOC извлекается основной текст Word 97–2003. Переходы по ссылкам и встроенные объекты не обрабатываются.
 - Хранилище — локальный диск (для продакшена — S3/MinIO).
 - БД — SQLite (для продакшена — PostgreSQL).
-- Фоновая обработка рассчитана на один процесс бэкенда.
-- Приглашения пока не отправляются письмом: токен возвращается при создании.
-- Автоматический сбор публикаций из внешних источников и планировщик не реализованы.
+- Фоновая обработка и планировщик рассчитаны на один процесс бэкенда.
+- Если SMTP не настроен, письма пишутся в `outbox.log`, а токены возвращаются в ответе (dev-режим).
+- Мониторинг источников поддерживает RSS/Atom/JSON; HTML-страницы не парсятся.
 
 ## Задел на будущее
 
-- автоматический сбор публикаций и планировщик мониторинга источников;
-- эмбеддинги/RAG для поиска по внутренним документам;
-- отправка приглашений по email и подтверждение почты;
-- OCR, PostgreSQL, S3/MinIO, очередь задач;
-- расширенные права по документам и отчёты с экспортом в PDF.
+- эмбеддинги/RAG для поиска по внутренним документам и классификация публикаций;
+- парсинг HTML-страниц источников и дополнительные форматы лент;
+- OCR сканированных PDF;
+- PostgreSQL, S3/MinIO, очередь задач;
+- расширенные права по документам, настройки уведомлений и версии отчётов.

@@ -103,6 +103,8 @@ def init_db():
     _migrate_documents()
     _migrate_orgs()
     _init_extra_tables()
+    _migrate_users()
+    _migrate_requirements()
 
 
 def _migrate_orgs():
@@ -111,6 +113,20 @@ def _migrate_orgs():
     for c in ("country", "industry", "site", "contact_email"):
         if c not in cols:
             _zapros(f"ALTER TABLE organizations ADD COLUMN {c} TEXT")
+
+
+def _migrate_users():
+    cols = [r["name"] for r in (_zapros("PRAGMA table_info(users)", fetch="all") or [])]
+    if "email_verified" not in cols:
+        _zapros("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+
+
+def _migrate_requirements():
+    cols = [r["name"] for r in (_zapros("PRAGMA table_info(requirements)", fetch="all") or [])]
+    if "source_id" not in cols:
+        _zapros("ALTER TABLE requirements ADD COLUMN source_id TEXT")
+    if "external_id" not in cols:
+        _zapros("ALTER TABLE requirements ADD COLUMN external_id TEXT")
 
 
 def _init_extra_tables():
@@ -196,6 +212,38 @@ def _init_extra_tables():
         )
         """
     )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS sources (
+            id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            category TEXT,
+            applicability TEXT,
+            interval_hours INTEGER NOT NULL DEFAULT 24,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_checked_at TEXT,
+            last_status TEXT,
+            last_error TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    _zapros(
+        """
+        CREATE TABLE IF NOT EXISTS auth_tokens (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            purpose TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
 
 
 def _migrate_documents():
@@ -236,6 +284,39 @@ def update_display_name(user_id: str, name: str):
 
 def update_password(user_id: str, password_hash: str):
     _zapros("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+
+
+def mark_email_verified(user_id: str):
+    _zapros("UPDATE users SET email_verified = 1 WHERE id = ?", (user_id,))
+
+
+def delete_user_sessions(user_id: str):
+    _zapros("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+
+def create_auth_token(token: dict):
+    _zapros(
+        "INSERT INTO auth_tokens (id,user_id,token_hash,purpose,expires_at,created_at) "
+        "VALUES (:id,:user_id,:token_hash,:purpose,:expires_at,:created_at)",
+        token,
+    )
+
+
+def get_auth_token(token_hash: str, purpose: str):
+    row = _zapros(
+        "SELECT * FROM auth_tokens WHERE token_hash = ? AND purpose = ?",
+        (token_hash, purpose),
+        fetch="one",
+    )
+    return dict(row) if row else None
+
+
+def mark_auth_token_used(token_id: str, used_at: str):
+    _zapros("UPDATE auth_tokens SET used_at = ? WHERE id = ?", (used_at, token_id))
+
+
+def delete_auth_tokens(user_id: str, purpose: str):
+    _zapros("DELETE FROM auth_tokens WHERE user_id = ? AND purpose = ?", (user_id, purpose))
 
 
 # ---------- organizacii ----------
@@ -420,6 +501,7 @@ def claim_analysis(doc_id: str):
 
 
 def finish_analysis(doc_id: str, *, report: str | None = None, error: str | None = None):
+    doc = get_doc(doc_id)
     _zapros(
         """
         UPDATE documents SET status = ?, analysis_report = ?, error = ?
@@ -427,6 +509,24 @@ def finish_analysis(doc_id: str, *, report: str | None = None, error: str | None
         """,
         ("ready" if report is not None else "failed", report, error, doc_id),
     )
+    # uvedomim avtora zagruzki o rezultate analiza
+    if doc and doc.get("uploaded_by") and doc.get("analysis_requested") and doc.get("status") == "processing":
+        if report is not None:
+            add_notification(
+                doc["uploaded_by"],
+                doc.get("org_id"),
+                "Анализ документа готов",
+                doc.get("original_name") or doc_id,
+                "analysis_ready",
+            )
+        else:
+            add_notification(
+                doc["uploaded_by"],
+                doc.get("org_id"),
+                "Ошибка анализа документа",
+                (doc.get("original_name") or doc_id) + (f": {error}" if error else ""),
+                "analysis_failed",
+            )
 
 
 def interrupt_analyses():
@@ -460,17 +560,28 @@ def create_requirement(req: dict):
         """
         INSERT INTO requirements
             (id, title, text, source_name, source_url, category, applicability,
-             published_at, effective_at, status, created_by, created_at, updated_at)
+             published_at, effective_at, status, source_id, external_id,
+             created_by, created_at, updated_at)
         VALUES
             (:id, :title, :text, :source_name, :source_url, :category, :applicability,
-             :published_at, :effective_at, :status, :created_by, :created_at, :updated_at)
+             :published_at, :effective_at, :status, :source_id, :external_id,
+             :created_by, :created_at, :updated_at)
         """,
-        req,
+        {"source_id": None, "external_id": None, **req},
     )
 
 
 def get_requirement(req_id: str):
     row = _zapros("SELECT * FROM requirements WHERE id = ?", (req_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def get_requirement_by_source(source_id: str, external_id: str):
+    row = _zapros(
+        "SELECT * FROM requirements WHERE source_id = ? AND external_id = ?",
+        (source_id, external_id),
+        fetch="one",
+    )
     return dict(row) if row else None
 
 
@@ -750,3 +861,62 @@ def list_docs_with_reports(org_id: str):
         fetch="all",
     )
     return [dict(r) for r in (rows or [])]
+
+
+# ---------- istochniki monitoringa ----------
+def create_source(source: dict):
+    _zapros(
+        """
+        INSERT INTO sources
+            (id, org_id, name, url, category, applicability, interval_hours,
+             is_active, created_by, created_at)
+        VALUES
+            (:id, :org_id, :name, :url, :category, :applicability, :interval_hours,
+             :is_active, :created_by, :created_at)
+        """,
+        {
+            "category": None,
+            "applicability": None,
+            "interval_hours": 24,
+            "is_active": 1,
+            **source,
+        },
+    )
+
+
+def get_source(source_id: str):
+    row = _zapros("SELECT * FROM sources WHERE id = ?", (source_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def list_sources(org_id: str):
+    rows = _zapros(
+        "SELECT * FROM sources WHERE org_id = ? ORDER BY created_at DESC",
+        (org_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]
+
+
+def update_source(source_id: str, fields: dict):
+    allowed = {
+        "name", "url", "category", "applicability", "interval_hours",
+        "is_active", "last_checked_at", "last_status", "last_error",
+    }
+    _update_fields("sources", "id", source_id, fields, allowed)
+
+
+def delete_source(source_id: str):
+    _zapros("DELETE FROM sources WHERE id = ?", (source_id,))
+
+
+def list_active_sources():
+    rows = _zapros("SELECT * FROM sources WHERE is_active = 1", fetch="all")
+    return [dict(r) for r in (rows or [])]
+
+
+def mark_source_checked(source_id: str, status: str, error: str | None = None):
+    _zapros(
+        "UPDATE sources SET last_checked_at = ?, last_status = ?, last_error = ? WHERE id = ?",
+        (sejchas_utc(), status, error, source_id),
+    )

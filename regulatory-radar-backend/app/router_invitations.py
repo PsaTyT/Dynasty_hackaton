@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from . import db, security
-from .config import INVITATION_TTL_DAYS
+from . import db, mailer, security
+from .config import FRONTEND_URL, INVITATION_TTL_DAYS
 from .deps import check_perm, current_user
 from .schemas import InvitationAccept, InvitationCreated, InvitationIn, InvitationOut
 from .security import ROLES
@@ -50,6 +50,12 @@ def sozdat_priglashenie(org_id: str, body: InvitationIn, user: dict = Depends(cu
         "invitation",
         inv["id"],
         {"email": pochta, "role": body.role},
+    )
+    mailer.otpravit_pismo(
+        pochta,
+        "RegRadar — приглашение в организацию",
+        f"Вас пригласили в организацию «{org['name']}» с ролью {body.role}.\n"
+        f"Принять приглашение: {FRONTEND_URL}/invite?token={token}",
     )
     return InvitationCreated(**inv, token=token)
 
