@@ -516,7 +516,7 @@ function App() {
         <div className="auth-card">
           <div className="brand-mark">Р</div>
 
-          <p className="eyebrow">REGULATORY RADAR</p>
+          <p className="eyebrow card1" >REGULATORY RADAR</p>
           <h1>РегРадар</h1>
 
           <p className="muted">
