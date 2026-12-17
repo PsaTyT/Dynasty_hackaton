@@ -4,21 +4,32 @@ REST API для веб-приложения «Регуляторный рада�
 нормативных документов, RAG).
 
 Бэкенд извлекает текст, сверяет даты и реквизиты, анализирует условия в GigaChat 2 Pro
-и сохраняет отчёт с фрагментами документа.
+и сохраняет отчёт с фрагментами документа. Также ведёт организации, роли, нормативные
+требования, задачи, отчёты, приглашения, уведомления и журнал действий, собирает
+публикации из RSS/Atom/JSON-источников по расписанию, отправляет письма и экспортирует
+сводный отчёт в PDF.
 
 ## Что входит в бэкенд
 
-- регистрация и вход пользователя (пароли PBKDF2, сессионные токены в БД);
-- регистрация организации (создатель становится `admin`);
+- регистрация и вход пользователя (пароли PBKDF2, сессионные токены в БД), профиль, смена пароля;
+- подтверждение email, сброс пароля, приглашения по одноразовому токену; письма через SMTP или `outbox.log`;
+- регистрация организации (создатель становится `admin`), поля компании, участники и роли;
 - система ролей и прав (RBAC): `admin`, `analyst`, `manager`, `viewer`;
-- документы организации (PDF, DOC и DOCX): проверки формата, размера и читаемости, хранение, БД, статусы;
+- документы организации (PDF, DOC, DOCX): проверки формата/размера/читаемости, хранение, БД, статусы;
+- GigaChat-анализ документа и JSON-отчёт (`document_analysis.py`, `ai_client.py`);
+- мониторинг источников (RSS/Atom/JSON): CRUD, расписание, ручная проверка, дедупликация;
+- нормативные требования (мониторинг): CRUD, фильтры и поиск;
+- задачи (план действий): ответственный, срок, приоритет, статусы;
+- сводные отчёты по организации (JSON и PDF);
+- уведомления (включая готовность анализа и новые публикации) и журнал аудита;
 - CORS и REST/JSON — рассчитано на отдельный веб-фронт.
 
 ## Чего НЕТ в бэкенде (зона ИИ и фронта)
 
-- семантический индекс нормативных актов и мониторинг их обновлений;
 - HTML/JS-интерфейс — фронтенд;
-- назначение ответственных и задачи — будущий этап.
+- семантический анализ/RAG и классификация публикаций — зона ИИ;
+- парсинг HTML-страниц источников (поддерживаются RSS/Atom/JSON);
+- OCR сканированных PDF — следующий этап.
 
 ## Структура репозитория
 
@@ -26,21 +37,31 @@ REST API для веб-приложения «Регуляторный рада�
 regulatory-radar-backend/
 ├── app/
 │   ├── main.py          # точка входа FastAPI: CORS, lifespan, подключение роутеров
-│   ├── config.py        # настройки: пути, лимиты, TTL сессии, env (в т.ч. AI_*)
-│   ├── db.py            # SQLite: users, organizations, memberships, sessions, documents
+│   ├── config.py        # настройки: пути, лимиты, TTL, статусы, env (в т.ч. AI_*)
+│   ├── db.py            # SQLite: users, organizations, memberships, sessions, documents,
+│   │                    #        requirements, tasks, audit_log, invitations, notifications
 │   ├── security.py      # PBKDF2-пароли, токены, матрица прав ROLE_PERMS
-│   ├── deps.py          # зависимости: current_user (кто ты), check_perm (что можно)
+│   ├── deps.py          # current_user, check_perm, права на уровне организации/любой орг.
 │   ├── schemas.py       # Pydantic-модели запросов/ответов (OpenAPI)
-│   ├── router_auth.py   # /api/auth: register, login, logout, me
-│   ├── router_orgs.py   # /api/orgs: организации, участники, роли
-│   ├── router_docs.py   # /api/documents: загрузка, список, скачивание, статус, удаление
+│   ├── router_auth.py   # /api/auth: register, login, logout, me, профиль, смена пароля
+│   ├── router_orgs.py   # /api/orgs: организации, участники, роли, журнал аудита
+│   ├── router_docs.py   # /api/documents: загрузка, список, скачивание, статус, анализ, отчёт
+│   ├── router_requirements.py  # /api/requirements: нормативные требования (мониторинг)
+│   ├── router_sources.py  # /api/sources: источники мониторинга и ручная проверка
+│   ├── router_tasks.py  # /api/tasks: задачи и назначение ответственных
+│   ├── router_reports.py # /api/reports: сводка по организации (JSON и PDF)
+│   ├── router_invitations.py # приглашения по токену
+│   ├── router_notifications.py # уведомления пользователя
+│   ├── monitoring.py    # RSS/Atom/JSON-парсер, проверка источников, планировщик
+│   ├── mailer.py        # отправка писем (SMTP) или outbox.log
+│   ├── pdf_report.py    # генерация сводного PDF-отчёта
 │   ├── checks.py        # проверки формата/размера/читаемости файла
 │   ├── storage.py       # хранение файлов в uploads/, временные файлы
 │   ├── ai_client.py     # GigaChat API и структурированные ответы
 │   ├── document_analysis.py  # обработка документа и сборка отчёта
 │   ├── document_facts.py     # сверка дат и реквизитов
 │   └── legacy_word.py        # чтение текста Word 97–2003
-├── tests/               # офлайн-тесты
+├── tests/               # офлайн-тесты: test_api.py, test_features.py, ...
 ├── scripts/make_samples.py  # генерация демо-файлов PDF/DOCX
 ├── sample_data/         # демо-документы для ручной проверки
 ├── conftest.py          # чтобы pytest видел пакет app
@@ -55,21 +76,65 @@ regulatory-radar-backend/
 ## Как устроен код
 
 **`security.py`** — пароли и права.
-- `hesh_parol` / `proverit_parol` — PBKDF2-SHA256 (200 000 итераций, соль), хэш хранится строкой `pbkdf2_sha256$...`.
-- `novyj_token` / `hesh_token` — токен сессии (32 байта URL-safe), в БД лежит только его SHA-256.
+- `hesh_parol` / `proverit_parol` — PBKDF2-SHA256 (200 000 итераций, соль).
+- `novyj_token` / `hesh_token` — токен сессии (32 байта URL-safe), в БД только SHA-256.
 - `ROLE_PERMS` — матрица: роль → набор прав.
 
 **`deps.py`** — доступ.
-- `current_user` — берёт токен из `Authorization: Bearer ...` (или cookie `access_token`), находит сессию, проверяет срок, возвращает пользователя; иначе `401`.
-- `check_perm(user, org_id, perm)` — проверяет, что ты участник организации и у роли есть право; иначе `403`.
+- `current_user` — токен из `Authorization: Bearer ...` (или cookie), проверка срока сессии.
+- `check_perm(user, org_id, perm)` — членство в организации + право роли, иначе `403`.
+- `require_perm_anywhere` — право хотя бы в одной организации (для глобальных требований).
 
-**`router_auth.py`** — регистрация (валидация email, длина пароля ≥ 6, уникальность), вход, выход, `/me` с организациями пользователя.
+**`router_auth.py`** — регистрация, вход, выход, `/me`, `PATCH /me` (имя), смена пароля;
+подтверждение email, переотправка письма, сброс пароля (токены в `auth_tokens`).
 
-**`router_orgs.py`** — создание организации (создатель = `admin`), список своих организаций, участники: добавление по email, смена роли, удаление. Защита: нельзя убрать/удалить последнего `admin`.
+**`router_orgs.py`** — создание организации (создатель = `admin`), поля компании
+(`name`, `inn`, `country`, `industry`, `site`, `contact_email`), `PATCH` настроек,
+участники: добавить по email / сменить роль / удалить, журнал действий.
+Защита: нельзя убрать/удалить последнего `admin`.
 
-**`router_docs.py`** — документы привязаны к организации (`org_id` обязателен при загрузке/списке). Права проверяются по роли. Загрузка проверяет формат (`.pdf`, `.doc`, `.docx`), размер (1 байт–15 МБ) и читаемость, затем сохраняет документ со статусом `pending`.
+**`router_docs.py`** — документы привязаны к организации. Загрузка проверяет формат
+(`.pdf`, `.doc`, `.docx`), размер (1 байт–15 МБ) и читаемость. Статус `pending`.
+Анализ запускается через `?analyze=true` или `POST /{id}/analysis` и выполняется
+фоновым обработчиком; результат — JSON-отчёт. Доступ и действия — по роли.
 
-**`db.py`** — SQLite и миграция: если база старая (без `org_id`/`uploaded_by`), колонки добавляются на лету.
+**`router_requirements.py`** — каталог нормативных требований (глобальный). Создание/
+правка/удаление — при праве `requirement.manage` хотя бы в одной организации.
+Фильтры: `status`, `category`, `q`, `applicability`, `published_from`, `published_to`.
+
+**`router_tasks.py`** — задачи организации: создание/назначение/удаление при
+`task.manage`; руководители видят все задачи, остальные — только свои; исполнитель
+может менять статус своей задачи (`task.update_own`).
+
+**`router_reports.py`** — сводка по организации: документы, результаты анализа,
+требования, задачи, число участников.
+
+**`router_invitations.py`** — приглашение по email с одноразовым токеном и сроком
+(по умолчанию 7 дней). Принятие — только пользователем с тем же email; создаётся
+`membership`. Токен показывается один раз (отправка писем — следующий этап).
+
+**`router_notifications.py`** — уведомления пользователя: назначение задачи,
+добавление/смена роли/удаление из организации, принятие приглашения, готовность
+анализа документа, новые публикации из источников; отметка «прочитано».
+
+**`router_sources.py` / `monitoring.py`** — источники мониторинга: CRUD, ручная
+проверка, парсинг RSS/Atom/JSON, дедупликация по `external_id`, уведомление
+admin/analyst о новых публикациях. Планировщик (фоновый поток) проверяет активные
+источники по `interval_hours`; включается переменной `RADAR_MONITORING_SCHEDULER`.
+
+**`mailer.py`** — отправка писем через SMTP (переменные `SMTP_*`); если SMTP не задан,
+письма пишутся в `outbox.log`. Используется для приглашений, подтверждения email и
+сброса пароля.
+
+**`pdf_report.py`** — генерация сводного отчёта в PDF (reportlab, встроенный шрифт с
+кириллицей).
+
+**`db.py`** — SQLite, миграции на лету: колонки `documents` (`org_id`, `uploaded_by`,
+`analysis_requested`, `analysis_report`), `organizations` (`country`, `industry`,
+`site`, `contact_email`), `users` (`email_verified`), `requirements` (`source_id`,
+`external_id`). Таблицы: `users`, `organizations`, `memberships`, `sessions`,
+`documents`, `requirements`, `tasks`, `audit_log`, `invitations`, `notifications`,
+`sources`, `auth_tokens`.
 
 **`checks.py` / `storage.py`** — проверки файла и хранение в `uploads/{id}.{ext}`.
 
@@ -86,12 +151,6 @@ py -3.14 -m venv .venv
 ```
 
 Активация окружения не обязательна. Такой способ также работает, если PowerShell запрещает запуск `Activate.ps1`. Все команды Python далее запускайте через ` .\.venv\Scripts\python.exe ` (без пробелов внутри команды).
-
-Чтобы проверить установленную версию FastAPI:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip show fastapi
-```
 
 В проекте зафиксирована версия FastAPI `0.115.12`: это исключает проблемный вызов OpenTelemetry `get_logger`, который возникал при установке FastAPI `0.165.1`.
 
@@ -111,7 +170,7 @@ py -3.14 -m venv .venv
 
 ## API
 
-### Авторизация
+### Авторизация и профиль
 
 | Метод | Путь | Назначение |
 | --- | --- | --- |
@@ -119,51 +178,122 @@ py -3.14 -m venv .venv
 | POST | `/api/auth/login` | вход: `{email, password}` → `{token, user}` |
 | POST | `/api/auth/logout` | выход (удаляет сессию) |
 | GET | `/api/auth/me` | текущий пользователь + его организации |
+| PATCH | `/api/auth/me` | изменить имя: `{display_name}` |
+| POST | `/api/auth/change-password` | смена пароля: `{old_password, new_password}` |
+| POST | `/api/auth/verify-email` | подтвердить email: `{token}` |
+| POST | `/api/auth/resend-verification` | переотправить подтверждение |
+| POST | `/api/auth/forgot-password` | запросить сброс пароля: `{email}` |
+| POST | `/api/auth/reset-password` | сбросить пароль: `{token, new_password}` |
 
-### Организации и роли
+### Организации, участники, приглашения, аудит
 
 | Метод | Путь | Право | Назначение |
 | --- | --- | --- | --- |
-| POST | `/api/orgs` | — | создать организацию (`{name, inn?}`), создатель = admin |
+| POST | `/api/orgs` | — | создать организацию (поля: name, inn, country, industry, site, contact_email) |
 | GET | `/api/orgs` | — | мои организации |
 | GET | `/api/orgs/{id}` | членство | организация + моя роль |
+| PATCH | `/api/orgs/{id}` | org.manage | изменить поля организации |
 | GET | `/api/orgs/{id}/members` | членство | участники |
 | POST | `/api/orgs/{id}/members` | member.manage | добавить по email: `{email, role}` |
 | PATCH | `/api/orgs/{id}/members/{user_id}` | member.manage | сменить роль: `{role}` |
 | DELETE | `/api/orgs/{id}/members/{user_id}` | member.manage | удалить участника |
+| POST | `/api/orgs/{id}/invitations` | invitation.manage | приглашение: `{email, role}` → токен |
+| GET | `/api/orgs/{id}/invitations` | invitation.manage | список приглашений |
+| DELETE | `/api/orgs/{id}/invitations/{inv_id}` | invitation.manage | отменить приглашение |
+| GET | `/api/invitations/my` | — | мои входящие приглашения |
+| POST | `/api/invitations/accept` | — | принять: `{token}` |
+| GET | `/api/orgs/{id}/audit` | audit.read | журнал действий (фильтр `action`) |
 
 ### Документы
 
 | Метод | Путь | Право | Назначение |
 | --- | --- | --- | --- |
-| POST | `/api/documents/upload?org_id=&analyze=true` | document.upload | загрузка файла (multipart, поле `file`) и запуск анализа при `analyze=true` |
-| GET | `/api/documents?org_id=` | document.read | список документов организации |
+| POST | `/api/documents/upload?org_id=&analyze=true` | document.upload | загрузка файла (multipart, поле `file`) |
+| GET | `/api/documents?org_id=` | document.read | список; фильтры `status`, `limit`, `offset` |
 | GET | `/api/documents/{id}` | document.read | карточка документа |
-| POST | `/api/documents/{id}/analysis` | document.update | запустить или повторить анализ сохранённого документа |
-| GET | `/api/documents/{id}/report` | document.read | JSON-отчёт после завершения анализа |
+| POST | `/api/documents/{id}/analysis` | document.update | запустить/повторить GigaChat-анализ |
+| GET | `/api/documents/{id}/report` | document.read | JSON-отчёт после анализа |
 | GET | `/api/documents/{id}/download` | document.read | скачать исходный файл |
-| PATCH | `/api/documents/{id}/status` | document.update | сменить статус документа, для которого анализ не запрашивали |
+| PATCH | `/api/documents/{id}/status` | document.update | сменить статус (если анализ не запущен) |
 | DELETE | `/api/documents/{id}` | document.delete | удалить документ |
+
+### Нормативные требования (мониторинг)
+
+| Метод | Путь | Право | Назначение |
+| --- | --- | --- | --- |
+| POST | `/api/requirements` | requirement.manage | создать требование |
+| GET | `/api/requirements` | — | список; фильтры `status`, `category`, `q`, `applicability`, `published_from`, `published_to`, `limit`, `offset` |
+| GET | `/api/requirements/{id}` | — | требование по ID |
+| PATCH | `/api/requirements/{id}` | requirement.manage | изменить/сменить статус |
+| DELETE | `/api/requirements/{id}` | requirement.manage | удалить |
+
+### Источники мониторинга
+
+| Метод | Путь | Право | Назначение |
+| --- | --- | --- | --- |
+| POST | `/api/sources?org_id=` | source.manage | добавить источник RSS/Atom/JSON: `{name, url, category?, applicability?, interval_hours?}` |
+| GET | `/api/sources?org_id=` | source.read | список источников |
+| GET | `/api/sources/{id}` | source.read | источник по ID |
+| PATCH | `/api/sources/{id}` | source.manage | изменить источник |
+| DELETE | `/api/sources/{id}` | source.manage | удалить источник |
+| POST | `/api/sources/{id}/check` | source.manage | проверить источник сейчас и создать требования |
+
+### Задачи (план действий)
+
+| Метод | Путь | Право | Назначение |
+| --- | --- | --- | --- |
+| POST | `/api/tasks?org_id=` | task.manage | создать и назначить задачу |
+| GET | `/api/tasks?org_id=` | task.read | список; руководитель видит все, остальные — свои; фильтры `status`, `assignee_id` |
+| GET | `/api/tasks/{id}` | task.read | задача по ID |
+| PATCH | `/api/tasks/{id}` | task.manage / task.update_own | изменить задачу; исполнитель — только статус своей |
+| DELETE | `/api/tasks/{id}` | task.manage | удалить |
+
+### Отчёты и уведомления
+
+| Метод | Путь | Право | Назначение |
+| --- | --- | --- | --- |
+| GET | `/api/reports/summary?org_id=` | report.read | сводка по организации (JSON) |
+| GET | `/api/reports/summary.pdf?org_id=` | report.read | сводка по организации (PDF-файл) |
+| GET | `/api/notifications` | — | мои уведомления (`unread_only`) |
+| PATCH | `/api/notifications/{id}/read` | — | отметить прочитанным |
+| POST | `/api/notifications/read-all` | — | прочитать все |
 
 ## Роли и права
 
-| Роль | Организация | Участники | Загрузка | Чтение | Статус | Удаление |
-| --- | --- | --- | --- | --- | --- | --- |
-| `admin`  | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `analyst`| — | — | ✓ | ✓ | ✓ | ✓ |
-| `manager`| — | — | — | ✓ | ✓ | — |
-| `viewer` | — | — | — | ✓ | — | — |
+| Право | admin | analyst | manager | viewer |
+| --- | --- | --- | --- | --- |
+| org.manage (настройки организации) | ✓ | — | — | — |
+| member.manage (участники) | ✓ | — | — | — |
+| invitation.manage | ✓ | — | — | — |
+| audit.read | ✓ | — | — | — |
+| source.read | ✓ | ✓ | ✓ | ✓ |
+| source.manage | ✓ | ✓ | — | — |
+| document.upload | ✓ | ✓ | — | — |
+| document.read | ✓ | ✓ | ✓ | ✓ |
+| document.update (статус, анализ) | ✓ | ✓ | ✓ | — |
+| document.delete | ✓ | ✓ | — | — |
+| requirement.read | ✓ | ✓ | ✓ | ✓ |
+| requirement.manage | ✓ | ✓ | — | — |
+| task.manage | ✓ | ✓ | — | — |
+| task.read | ✓ | ✓ | ✓ | ✓ |
+| task.update_own | — | — | ✓ | — |
+| report.read | ✓ | ✓ | ✓ | ✓ |
 
-## Статусы документа
+Соответствие ролям из полного ТЗ: `admin` ≈ OWNER/ORG_ADMIN, `analyst` ≈
+COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерфейсе и API
+используются четыре роли).
 
-`pending` → `processing` → `ready` / `failed`.
+## Статусы
 
-- `pending` — загружен и проверен, ждёт обработки.
-- `processing` — идёт извлечение текста / анализ.
-- `ready` / `failed` — обработка завершена / ошибка (поле `error`).
+- **Документ:** `pending` → `processing` → `ready` / `failed`.
+- **Требование:** `new` / `reviewing` / `processed`.
+- **Задача:** `new` / `in_progress` / `review` / `done`; приоритет `low` / `medium` / `high`.
+- **Приглашение:** `pending` → `accepted` / `expired` (срок по умолчанию 7 дней).
+- **Источник:** `last_status` = `ok` / `error` (последняя проверка).
+- **Email:** флаг `email_verified` у пользователя; токены подтверждения/сброса живут `RADAR_AUTH_TOKEN_TTL_H` часов.
 
-Фоновый обработчик обновляет статус и сохраняет JSON-отчёт в SQLite. После
-перезапуска незавершённые проверки получают статус `failed`, их можно повторить.
+Фоновый обработчик анализа обновляет статус документа и сохраняет JSON-отчёт в SQLite.
+После перезапуска незавершённые проверки получают статус `failed`, их можно повторить.
 
 ## Тесты (офлайн)
 
@@ -171,8 +301,9 @@ py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Тесты работают без сети. Для API используются временные пути через env
+49 тестов, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
+Новые возможности проверяются в `tests/test_features.py` и `tests/test_stage2.py`.
 
 ## Подключение GigaChat
 
@@ -191,31 +322,14 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 `app/ai_client.py` получает токен доступа по ключу и вызывает модель через
 `inspect_document(chunks)` для проверки содержания и
 `analyze_requirement(requirement_text, chunks)` для сопоставления с конкретным нормативным требованием.
-Для вызова используйте фрагменты, которые можно передавать GigaChat API.
 
 ## Демо через Swagger
 
-1. В `/docs` зарегистрируйтесь или войдите через `/api/auth`, скопируйте
-   поле `token` и вставьте его в окно **Authorize**.
+1. В `/docs` зарегистрируйтесь или войдите через `/api/auth`, скопируйте `token` и вставьте в окно **Authorize**.
 2. Создайте организацию через `POST /api/orgs` и скопируйте её `id`.
-3. В `POST /api/documents/upload` заполните `org_id`, установите
-   `analyze=true` и приложите учебный PDF, DOC или DOCX. Анализ отправляет
-   отобранные фрагменты в GigaChat. Обычная загрузка оставляет документ
-   в `pending` без обращения к модели.
-4. По `document.id` проверьте статус через `GET /api/documents/{id}`.
-   Когда появится `ready`, откройте `GET /api/documents/{id}/report`.
-
-В отчёте `document_type`, `topic` и `document_summary` описывают документ.
-`dates` показывает даты из текста с привязкой к странице, абзацу или таблице.
-В `document_checks` попадают совпадения, расхождения и пункты для ручной
-проверки. Каждая запись включает фрагмент, на котором основан вывод.
-`legal_references` показывает ссылки на законы и сверенные реквизиты для
-источников, которые есть в базе.
-
-Для профиля регламентов по обращениям клиентов отчёт дополнительно содержит
-`findings` по трём требованиям статьи 30.1 закона № 395-1. Профиль выбирает
-модель по содержанию. Для уже загруженного документа повторите проверку
-через `POST /api/documents/{id}/analysis`.
+3. В `POST /api/documents/upload` заполните `org_id`, установите `analyze=true` и приложите учебный PDF, DOC или DOCX.
+4. По `document.id` проверьте статус через `GET /api/documents/{id}`. Когда появится `ready`, откройте `GET /api/documents/{id}/report`.
+5. Дополнительно: `POST /api/tasks?org_id=` (назначить ответственного), `GET /api/reports/summary?org_id=` (сводка), `GET /api/orgs/{id}/audit` (журнал), приглашения и уведомления.
 
 ## Ограничения
 
@@ -223,11 +337,14 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 - Из DOC извлекается основной текст Word 97–2003. Переходы по ссылкам и встроенные объекты не обрабатываются.
 - Хранилище — локальный диск (для продакшена — S3/MinIO).
 - БД — SQLite (для продакшена — PostgreSQL).
-- Фоновая обработка рассчитана на один процесс бэкенда. После сбоя её можно запустить повторно.
-- Автоматическая сверка реквизитов покрывает источники, явно добавленные в базу. Для остальных отчёт показывает ссылку из документа.
+- Фоновая обработка и планировщик рассчитаны на один процесс бэкенда.
+- Если SMTP не настроен, письма пишутся в `outbox.log`, а токены возвращаются в ответе (dev-режим).
+- Мониторинг источников поддерживает RSS/Atom/JSON; HTML-страницы не парсятся.
 
 ## Задел на будущее
 
-- задачи и назначение ответственных (управление устранением проблем);
-- эмбеддинги для поиска и расширение нормативной базы;
-- аудит действий, уведомления, планировщик мониторинга источников.
+- эмбеддинги/RAG для поиска по внутренним документам и классификация публикаций;
+- парсинг HTML-страниц источников и дополнительные форматы лент;
+- OCR сканированных PDF;
+- PostgreSQL, S3/MinIO, очередь задач;
+- расширенные права по документам, настройки уведомлений и версии отчётов.

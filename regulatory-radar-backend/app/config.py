@@ -41,3 +41,30 @@ AI_BASE_URL = os.environ.get("AI_BASE_URL", "").strip().rstrip("/") or "https://
 AI_MODEL = os.environ.get("AI_MODEL", "").strip() or "GigaChat-2-Pro"
 AI_SCOPE = os.environ.get("AI_SCOPE", "").strip() or "GIGACHAT_API_PERS"
 AI_CA_BUNDLE = os.environ.get("AI_CA_BUNDLE", "").strip()
+
+# statusy normativnogo trebovaniya (monitoring)
+REQUIREMENT_STATUSES = ("new", "reviewing", "processed")
+
+# statusy i prioritety zadach (plan dejstvij)
+TASK_STATUSES = ("new", "in_progress", "review", "done")
+TASK_PRIORITIES = ("low", "medium", "high")
+
+# skolko zhivet priglashenie v dnyah
+INVITATION_TTL_DAYS = int(os.environ.get("RADAR_INVITE_TTL_D", 7))
+
+# --- pochta (SMTP); esli ne zadana, pisma pishem v outbox.log ---
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "").strip()
+SMTP_FROM = os.environ.get("SMTP_FROM", "").strip() or SMTP_USER
+SMTP_TLS = os.environ.get("SMTP_TLS", "1") == "1"
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+
+# --- monitoring istochnikov ---
+MONITORING_SCHEDULER = os.environ.get("RADAR_MONITORING_SCHEDULER", "1") == "1"
+MONITORING_TICK_SECONDS = int(os.environ.get("RADAR_MONITORING_TICK_S", 60))
+SOURCE_DEFAULT_INTERVAL_HOURS = int(os.environ.get("RADAR_SOURCE_INTERVAL_H", 24))
+
+# vremya zhizni tokenov podtverzhdeniya pochty / sbrosa parolya
+AUTH_TOKEN_TTL_HOURS = int(os.environ.get("RADAR_AUTH_TOKEN_TTL_H", 24))

@@ -4,10 +4,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import db, storage
+from . import config, db, monitoring, storage
 from .router_auth import router as auth_router
 from .router_docs import router as docs_router
+from .router_invitations import router as invitations_router
+from .router_notifications import router as notifications_router
 from .router_orgs import router as orgs_router
+from .router_reports import router as reports_router
+from .router_requirements import router as requirements_router
+from .router_sources import router as sources_router
+from .router_tasks import router as tasks_router
 
 
 @asynccontextmanager
@@ -17,7 +23,10 @@ async def lifespan(app: FastAPI):
     db.init_db()
     db.interrupt_analyses()
     db.delete_expired_sessions()
+    if config.MONITORING_SCHEDULER:
+        monitoring.start_scheduler()
     yield
+    monitoring.stop_scheduler()
     storage.udali_vremennye()
 
 
@@ -35,6 +44,12 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(docs_router)
+app.include_router(requirements_router)
+app.include_router(sources_router)
+app.include_router(tasks_router)
+app.include_router(reports_router)
+app.include_router(invitations_router)
+app.include_router(notifications_router)
 
 
 @app.get("/health")
