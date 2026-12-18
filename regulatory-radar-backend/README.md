@@ -385,7 +385,7 @@ COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерф
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-66 тестов, сеть не нужна. Используются временные пути через env
+67 тестов, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
 Новые возможности проверяются в `tests/test_features.py`, `tests/test_stage2.py`,
 `tests/test_security.py`, `tests/test_acl.py`, `tests/test_reports_ext.py`,
