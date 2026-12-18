@@ -98,3 +98,21 @@ def test_limit_forgot_password(client):
     for _ in range(5):
         assert client.post("/api/auth/forgot-password", json={"email": email}).status_code == 200
     assert client.post("/api/auth/forgot-password", json={"email": email}).status_code == 429
+
+
+def test_security_headers(client):
+    r = client.get("/health")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["referrer-policy"] == "no-referrer"
+
+    r2 = client.get("/health")
+    assert "no-store" not in r2.headers.get("cache-control", "")
+
+    r3 = client.get("/api/documents")
+    assert r3.headers.get("cache-control") == "no-store"
+
+
+def test_cors(client):
+    r = client.get("/health", headers={"Origin": "http://localhost:5173"})
+    assert r.headers.get("access-control-allow-origin") in ("*", "http://localhost:5173")

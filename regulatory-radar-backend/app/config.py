@@ -79,3 +79,8 @@ FORGOT_LIMIT = int(os.environ.get("RADAR_FORGOT_LIMIT", 5))
 FORGOT_WINDOW_SECONDS = int(os.environ.get("RADAR_FORGOT_WINDOW_S", 3600))
 RESEND_LIMIT = int(os.environ.get("RADAR_RESEND_LIMIT", 5))
 RESEND_WINDOW_SECONDS = int(os.environ.get("RADAR_RESEND_WINDOW_S", 3600))
+
+# --- CORS: spisok originov cherez zapyatuyu, "*" = razreshit vse (dlya razrabotki) ---
+CORS_ORIGINS = [
+    o.strip() for o in os.environ.get("RADAR_CORS_ORIGINS", "*").split(",") if o.strip()
+] or ["*"]

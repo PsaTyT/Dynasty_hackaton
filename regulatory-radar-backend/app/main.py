@@ -32,14 +32,30 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RegRadar API", version="0.2.0", lifespan=lifespan)
 
-# CORS — front na drugom porte/origine dolzhen moch hodit v API
+# CORS — front na drugom porte/origine dolzhen moch hodit v API.
+# Spisok originov zadayotsya cherez RADAR_CORS_ORIGINS (po umolchaniyu "*" dlya razrabotki).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=config.CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    otvet = await call_next(request)
+    otvet.headers.setdefault("X-Content-Type-Options", "nosniff")
+    otvet.headers.setdefault("X-Frame-Options", "DENY")
+    otvet.headers.setdefault("Referrer-Policy", "no-referrer")
+    otvet.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    otvet.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    if request.url.scheme == "https":
+        otvet.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.url.path.startswith("/api/"):
+        otvet.headers.setdefault("Cache-Control", "no-store")
+    return otvet
 
 app.include_router(auth_router)
 app.include_router(orgs_router)
