@@ -68,6 +68,7 @@ regulatory-radar-backend/
 │                        #   test_reports_ext, test_profile_ext, test_e2e и др.
 ├── scripts/make_samples.py  # генерация демо-файлов PDF/DOCX
 ├── scripts/seed_demo.py     # демо-данные: организация, пользователи, требования, задачи
+├── scripts/backup_db.py     # бэкап SQLite + uploads в backups/
 ├── sample_data/         # демо-документы для ручной проверки
 ├── conftest.py          # чтобы pytest видел пакет app
 ├── requirements.txt     # зависимости
@@ -222,6 +223,19 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 ```
 
 БД и uploads живут в `/data` (volume). CI для тестов: `.github/workflows/backend-tests.yml`.
+
+## Инфраструктура
+
+- SQLite: режим WAL и `busy_timeout=5s`; периодическая очистка истёкших сессий,
+  токенов подтверждения и приглашений (`db.cleanup_expired`).
+- `/health` проверяет БД и возвращает `{"status":"alive","db":"ok","version":"0.3.0"}`;
+  Docker `HEALTHCHECK` использует его.
+- Docker: non-root пользователь `regradar`, volume `/data`, healthcheck образа; compose с `init: true`.
+- CI (`.github/workflows/backend-tests.yml`): установка зависимостей, `compileall`, `pip check`, pytest.
+- HTTPS: пример reverse-proxy `deploy/nginx.conf.example` (nginx + Let's Encrypt).
+- Бэкап: `.\.venv\Scripts\python.exe scripts\backup_db.py` — копия SQLite (sqlite backup API)
+  и `uploads/` в `backups/` (в git не попадает).
+- Ограничения: rate limit — в памяти процесса; PostgreSQL/S3/очередь — следующий этап.
 
 ## Демо-данные (seed)
 
@@ -401,7 +415,7 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-73 теста, сеть не нужна. Используются временные пути через env
+75 тестов, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
 Новые возможности проверяются в `tests/test_features.py`, `tests/test_stage2.py`,
 `tests/test_security.py`, `tests/test_acl.py`, `tests/test_reports_ext.py`,

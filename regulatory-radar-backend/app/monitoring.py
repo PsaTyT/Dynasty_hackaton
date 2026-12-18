@@ -284,6 +284,7 @@ _stop = threading.Event()
 def _loop(stop_event: threading.Event):
     while not stop_event.is_set():
         try:
+            db.cleanup_expired()
             now = datetime.now(timezone.utc)
             for source in db.list_active_sources():
                 if _is_due(source, now):

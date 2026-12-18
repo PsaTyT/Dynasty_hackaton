@@ -118,6 +118,21 @@ def test_cors(client):
     assert r.headers.get("access-control-allow-origin") in ("*", "http://localhost:5173")
 
 
+def test_health_db(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json()["db"] == "ok"
+    assert r.json()["status"] == "alive"
+
+
+def test_cleanup_expired():
+    from app import db
+
+    db.create_session("expired_hash_for_test", "no-user", "2000-01-01T00:00:00+00:00")
+    db.cleanup_expired()
+    assert db.get_session("expired_hash_for_test") is None
+
+
 def test_sessii_upravlenie(client):
     email = "sec_sessions@bank.ru"
     r = _reg(client, email)

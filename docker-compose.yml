@@ -17,6 +17,7 @@ services:
       AI_SCOPE: "${AI_SCOPE:-GIGACHAT_API_PERS}"
     volumes:
       - radar_data:/data
+    init: true
     restart: unless-stopped
 
 volumes:

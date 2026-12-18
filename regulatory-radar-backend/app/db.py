@@ -20,6 +20,7 @@ def _zapros(sql, params=(), fetch=None):
         conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout = 5000")
             cur = conn.execute(sql, params)
             if fetch == "one":
                 res = cur.fetchone()
@@ -37,6 +38,8 @@ def _zapros(sql, params=(), fetch=None):
 
 
 def init_db():
+    # WAL — chtenie ne blokiruet zapis (SQLite)
+    _zapros("PRAGMA journal_mode = WAL")
     _zapros(
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -526,6 +529,21 @@ def delete_session(token_hash: str):
 
 def delete_expired_sessions():
     _zapros("DELETE FROM sessions WHERE expires_at < ?", (sejchas_utc(),))
+
+
+def cleanup_expired():
+    """Udalyaem prosrochennye sessii/tokeny, pomeshaem priglasheniya kak expired."""
+    now = sejchas_utc()
+    _zapros("DELETE FROM sessions WHERE expires_at < ?", (now,))
+    _zapros("DELETE FROM auth_tokens WHERE expires_at < ? OR used_at IS NOT NULL", (now,))
+    _zapros(
+        "UPDATE invitations SET status = 'expired' WHERE status = 'pending' AND expires_at < ?",
+        (now,),
+    )
+
+
+def ping() -> bool:
+    return bool(_zapros("SELECT 1 AS x", fetch="scalar"))
 
 
 def list_sessions(user_id: str):

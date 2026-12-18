@@ -6,4 +6,5 @@ uploads/
 *.db
 .env
 outbox.log
+backups/
 .pytest_cache/

@@ -1,7 +1,7 @@
 # main.py — tochka vhoda FastAPI (ves-sajt / REST API)
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import config, db, monitoring, storage
@@ -23,6 +23,7 @@ async def lifespan(app: FastAPI):
     db.init_db()
     db.interrupt_analyses()
     db.delete_expired_sessions()
+    db.cleanup_expired()
     if config.MONITORING_SCHEDULER:
         monitoring.start_scheduler()
     yield
@@ -70,7 +71,13 @@ app.include_router(notifications_router)
 
 @app.get("/health")
 def health():
-    return {"ok": True, "status": "alive"}
+    try:
+        db_ok = db.ping()
+    except Exception:
+        db_ok = False
+    if not db_ok:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"ok": True, "status": "alive", "db": "ok", "version": "0.3.0"}
 
 
 @app.get("/")

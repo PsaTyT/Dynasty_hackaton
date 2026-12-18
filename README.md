@@ -59,6 +59,11 @@ Docker (из корня репозитория):
 docker compose up --build
 ```
 
+Инфраструктура: SQLite WAL, healthcheck с проверкой БД, non-root Docker-образ,
+CI (`.github/workflows/backend-tests.yml`), пример HTTPS reverse-proxy
+[`deploy/nginx.conf.example`](deploy/nginx.conf.example), бэкап
+`regulatory-radar-backend/scripts/backup_db.py`.
+
 Фронтенд:
 
 ```powershell
