@@ -20,9 +20,13 @@ from .config import (
 )
 from .deps import current_user, vzyat_token
 from .schemas import (
+    ActiveOrgIn,
+    ChangeEmailIn,
     ForgotPasswordIn,
     LoginIn,
     MeOut,
+    NotificationSettingsIn,
+    NotificationSettingsOut,
     PasswordChangeIn,
     ProfileUpdate,
     RegisterIn,
@@ -74,6 +78,7 @@ def _user_out(user: dict) -> UserOut:
         id=user["id"],
         email=user["email"],
         display_name=user.get("display_name"),
+        position=user.get("position"),
         email_verified=bool(user.get("email_verified")),
         created_at=user["created_at"],
     )
@@ -182,16 +187,73 @@ def otmenit_chuzhie_sessii(request: Request, user: dict = Depends(current_user))
 @router.get("/me", response_model=MeOut)
 def ya(user: dict = Depends(current_user)):
     orgs = db.list_user_orgs(user["id"])
-    return MeOut(user=_user_out(user), organizations=orgs)
+    return MeOut(user=_user_out(user), organizations=orgs, active_org_id=user.get("active_org_id"))
 
 
 @router.patch("/me", response_model=UserOut)
 def obnovit_profil(body: ProfileUpdate, user: dict = Depends(current_user)):
-    imya = (body.display_name or "").strip()
-    if not imya:
-        raise HTTPException(status_code=422, detail="Imya ne mozhet byt pustym")
-    db.update_display_name(user["id"], imya)
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        return _user_out(user)
+    if "display_name" in fields:
+        imya = (fields["display_name"] or "").strip()
+        if not imya:
+            raise HTTPException(status_code=422, detail="Imya ne mozhet byt pustym")
+        fields["display_name"] = imya
+    if "position" in fields:
+        fields["position"] = (fields["position"] or "").strip() or None
+    db.update_user_profile(user["id"], fields)
     return _user_out(db.get_user(user["id"]))
+
+
+@router.post("/change-email", response_model=TokenIssuedOut)
+def smenit_email(body: ChangeEmailIn, user: dict = Depends(current_user)):
+    if not security.proverit_parol(body.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Nevernyj parol")
+    novaya = (body.new_email or "").strip().lower()
+    if not security.email_pohozh_na_pravdu(novaya):
+        raise HTTPException(status_code=422, detail="Nekorrektnyj email")
+    if novaya == user["email"]:
+        raise HTTPException(status_code=422, detail="Eto uzhe vash email")
+    if db.get_user_by_email(novaya):
+        raise HTTPException(status_code=409, detail="Email uzhe zaregistrirovan")
+
+    db.update_email(user["id"], novaya)
+    verify_token = _novyj_auth_token(user["id"], "verify_email")
+    mailer.otpravit_pismo(
+        novaya,
+        "RegRadar — подтвердите новую электронную почту",
+        f"Подтвердите email: {FRONTEND_URL}/verify-email?token={verify_token}",
+    )
+    return TokenIssuedOut(
+        message="Email izmenen, podtverdite novyj adres",
+        dev_token=_token_dlya_otvetu(verify_token),
+    )
+
+
+@router.get("/notification-settings", response_model=NotificationSettingsOut)
+def poluchit_nastrojki_uvedomlenij(user: dict = Depends(current_user)):
+    return NotificationSettingsOut(**db.get_notification_settings(user["id"]))
+
+
+@router.patch("/notification-settings", response_model=NotificationSettingsOut)
+def izmenit_nastrojki_uvedomlenij(
+    body: NotificationSettingsIn, user: dict = Depends(current_user)
+):
+    prefs = db.get_notification_settings(user["id"])
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if v is not None:
+            prefs[k] = bool(v)
+    db.set_notification_settings(user["id"], prefs)
+    return NotificationSettingsOut(**prefs)
+
+
+@router.patch("/active-org")
+def vybrat_aktivnuyu_organizaciyu(body: ActiveOrgIn, user: dict = Depends(current_user)):
+    if not db.get_membership(user["id"], body.org_id):
+        raise HTTPException(status_code=403, detail="Net dostupa k organizacii")
+    db.set_active_org(user["id"], body.org_id)
+    return {"ok": True, "active_org_id": body.org_id}
 
 
 @router.post("/change-password")

@@ -121,6 +121,12 @@ def _migrate_users():
     cols = [r["name"] for r in (_zapros("PRAGMA table_info(users)", fetch="all") or [])]
     if "email_verified" not in cols:
         _zapros("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+    if "position" not in cols:
+        _zapros("ALTER TABLE users ADD COLUMN position TEXT")
+    if "notification_settings" not in cols:
+        _zapros("ALTER TABLE users ADD COLUMN notification_settings TEXT")
+    if "active_org_id" not in cols:
+        _zapros("ALTER TABLE users ADD COLUMN active_org_id TEXT")
 
 
 def _migrate_requirements():
@@ -304,6 +310,53 @@ def update_display_name(user_id: str, name: str):
     _zapros("UPDATE users SET display_name = ? WHERE id = ?", (name, user_id))
 
 
+def update_user_profile(user_id: str, fields: dict):
+    allowed = {"display_name", "position"}
+    _update_fields("users", "id", user_id, fields, allowed)
+
+
+def update_email(user_id: str, email: str):
+    _zapros("UPDATE users SET email = ?, email_verified = 0 WHERE id = ?", (email, user_id))
+
+
+def set_active_org(user_id: str, org_id: str):
+    _zapros("UPDATE users SET active_org_id = ? WHERE id = ?", (org_id, user_id))
+
+
+NOTIFY_KEYS = ("tasks", "analysis", "monitoring", "membership")
+NOTIFY_KIND_MAP = {
+    "task_assigned": "tasks",
+    "analysis_ready": "analysis",
+    "analysis_failed": "analysis",
+    "monitoring_new": "monitoring",
+    "member_added": "membership",
+    "member_role": "membership",
+    "member_removed": "membership",
+    "invitation_accepted": "membership",
+}
+
+
+def get_notification_settings(user_id: str) -> dict:
+    prefs = {k: True for k in NOTIFY_KEYS}
+    row = _zapros("SELECT notification_settings FROM users WHERE id = ?", (user_id,), fetch="one")
+    if row and row["notification_settings"]:
+        try:
+            saved = json.loads(row["notification_settings"])
+            for k in NOTIFY_KEYS:
+                if k in saved:
+                    prefs[k] = bool(saved[k])
+        except Exception:
+            pass
+    return prefs
+
+
+def set_notification_settings(user_id: str, settings: dict):
+    _zapros(
+        "UPDATE users SET notification_settings = ? WHERE id = ?",
+        (json.dumps(settings, ensure_ascii=False), user_id),
+    )
+
+
 def update_password(user_id: str, password_hash: str):
     _zapros("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
 
@@ -395,7 +448,7 @@ def get_membership(user_id: str, org_id: str):
 def list_members(org_id: str):
     rows = _zapros(
         """
-        SELECT u.id AS user_id, u.email, u.display_name, m.role, m.created_at
+        SELECT u.id AS user_id, u.email, u.display_name, u.position, m.role, m.created_at
         FROM memberships m
         JOIN users u ON u.id = m.user_id
         WHERE m.org_id = ?
@@ -837,6 +890,10 @@ def delete_invitation(inv_id: str):
 
 # ---------- uvedomleniya ----------
 def add_notification(user_id: str, org_id, title: str, message=None, kind=None):
+    # uchityvaem nastroyki polzovatelya po tipu uvedomleniya
+    key = NOTIFY_KIND_MAP.get(kind or "")
+    if key and not get_notification_settings(user_id).get(key, True):
+        return None
     nid = uuid.uuid4().hex
     _zapros(
         "INSERT INTO notifications (id,user_id,org_id,title,message,kind,is_read,created_at) "

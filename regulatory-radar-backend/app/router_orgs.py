@@ -141,6 +141,7 @@ def dobavit_uchastnika(org_id: str, body: MemberIn, user: dict = Depends(current
         user_id=drug["id"],
         email=drug["email"],
         display_name=drug.get("display_name"),
+        position=drug.get("position"),
         role=body.role,
     )
 
@@ -176,6 +177,7 @@ def smenit_rol(org_id: str, user_id: str, body: RoleIn, user: dict = Depends(cur
         user_id=user_id,
         email=drug["email"],
         display_name=drug.get("display_name"),
+        position=drug.get("position"),
         role=body.role,
     )
 

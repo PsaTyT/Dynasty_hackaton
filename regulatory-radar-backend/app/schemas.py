@@ -10,6 +10,7 @@ class UserOut(BaseModel):
     id: str
     email: str
     display_name: Optional[str] = None
+    position: Optional[str] = None
     email_verified: bool = False
     created_at: str
 
@@ -34,6 +35,7 @@ class TokenOut(BaseModel):
 class MeOut(BaseModel):
     user: UserOut
     organizations: list[dict]
+    active_org_id: Optional[str] = None
 
 
 # ---------- organizacii ----------
@@ -80,6 +82,7 @@ class MemberOut(BaseModel):
     user_id: str
     email: str
     display_name: Optional[str] = None
+    position: Optional[str] = None
     role: str
 
 
@@ -338,6 +341,7 @@ class ReportSummary(BaseModel):
 # ---------- profil ----------
 class ProfileUpdate(BaseModel):
     display_name: Optional[str] = None
+    position: Optional[str] = None
 
 
 class PasswordChangeIn(BaseModel):
@@ -470,3 +474,27 @@ class TaskDistributionOut(BaseModel):
     total: int = 0
     by_assignee: list[AssigneeTasksOut] = Field(default_factory=list)
     unassigned: int = 0
+
+
+# ---------- profil: ustroystvo, email, uvedomleniya ----------
+class ChangeEmailIn(BaseModel):
+    new_email: str
+    password: str
+
+
+class NotificationSettingsIn(BaseModel):
+    tasks: Optional[bool] = None
+    analysis: Optional[bool] = None
+    monitoring: Optional[bool] = None
+    membership: Optional[bool] = None
+
+
+class NotificationSettingsOut(BaseModel):
+    tasks: bool = True
+    analysis: bool = True
+    monitoring: bool = True
+    membership: bool = True
+
+
+class ActiveOrgIn(BaseModel):
+    org_id: str
