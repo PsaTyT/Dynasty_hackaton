@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+uploads/
+*.db
+.env
+outbox.log
+tests/
+sample_data/
+scripts/
+*.md
+.git/

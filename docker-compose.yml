@@ -1,0 +1,23 @@
+services:
+  backend:
+    build: ./regulatory-radar-backend
+    container_name: regradar-backend
+    ports:
+      - "8000:8000"
+    environment:
+      RADAR_DB: /data/radar.db
+      RADAR_UPLOADS: /data/uploads
+      RADAR_MONITORING_SCHEDULER: "1"
+      # Dlya prodakshena ukazhite domen frontenda cherez zapyatuyu
+      RADAR_CORS_ORIGINS: "${RADAR_CORS_ORIGINS:-*}"
+      # GigaChat (mozhno zadat v .env ryadom s compose)
+      AI_API_KEY: "${AI_API_KEY:-}"
+      AI_BASE_URL: "${AI_BASE_URL:-https://api.giga.chat/v1}"
+      AI_MODEL: "${AI_MODEL:-GigaChat-2-Pro}"
+      AI_SCOPE: "${AI_SCOPE:-GIGACHAT_API_PERS}"
+    volumes:
+      - radar_data:/data
+    restart: unless-stopped
+
+volumes:
+  radar_data:
