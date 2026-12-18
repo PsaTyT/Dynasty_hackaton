@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import config, db, monitoring, storage
+from .norm_review import register_norm_catalog
 from .router_auth import router as auth_router
 from .router_docs import router as docs_router
 from .router_invitations import router as invitations_router
@@ -21,6 +22,8 @@ async def lifespan(app: FastAPI):
     # pri starte gotovim katalogi, bazu i chistim prosrochennye sessii
     storage.sozdaj_katalogi()
     db.init_db()
+    register_norm_catalog()
+    monitoring.register_official_sources()
     db.interrupt_analyses()
     db.delete_expired_sessions()
     if config.MONITORING_SCHEDULER:

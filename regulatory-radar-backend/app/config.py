@@ -63,6 +63,7 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173").rstrip("/
 
 # --- monitoring istochnikov ---
 MONITORING_SCHEDULER = os.environ.get("RADAR_MONITORING_SCHEDULER", "1") == "1"
+NORM_RECHECK_GIGACHAT = os.environ.get("RADAR_NORM_RECHECK_GIGACHAT", "0") == "1"
 MONITORING_TICK_SECONDS = int(os.environ.get("RADAR_MONITORING_TICK_S", 60))
 SOURCE_DEFAULT_INTERVAL_HOURS = int(os.environ.get("RADAR_SOURCE_INTERVAL_H", 24))
 

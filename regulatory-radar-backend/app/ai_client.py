@@ -7,7 +7,7 @@ from typing import Literal, TypeVar
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .config import AI_API_KEY, AI_BASE_URL, AI_CA_BUNDLE, AI_MODEL, AI_SCOPE
 from .document_facts import confirm_calendar_match
@@ -27,6 +27,10 @@ SYSTEM_PROMPT = """
 Используй compliant, если требование подтверждено, и must_change при явном противоречии.
 Используй needs_review при неоднозначности, not_applicable при доказанной неприменимости
 и insufficient_data при отсутствии достаточных сведений.
+Норма о ведении досье, сборе или проверке сведений сама по себе не устанавливает
+обязательное условие договора, отказ или запрет. Если фрагмент касается того же
+процесса, но для проверки нужны анкета, внутренний регламент или сведения об
+исполнении, выбери needs_review, укажи этот фрагмент и назови недостающие данные.
 Если применимая процедура описана только в отдельном документе, которого нет среди
 фрагментов, используй needs_review и укажи фрагмент со ссылкой на этот документ.
 Отсутствие совпадения среди фрагментов само по себе не доказывает нарушение.
@@ -50,12 +54,27 @@ compared_dates в том же порядке. Запиши даты как в т
 Не оценивай действующую редакцию закона по памяти и не придумывай реквизиты.
 Делай выводы только о согласованности фрагментов друг с другом. Оценку
 соответствия законам выполняет отдельная проверка по источникам.
+Для needs_review назови конкретный пробел, противоречие или неоднозначное условие
+в приведённых фрагментах. Общую рекомендацию перепроверить реквизиты, даты или
+терминологию без указанной проблемы не включай. Ссылка на акт сама по себе
+не подтверждает правильность других ссылок или текста документа в целом.
 Для каждой находки укажи fragment_ids из данных. Не цитируй реквизиты людей
 и организаций в заголовках и объяснениях. Верни до шести наиболее важных находок.
 Для сумм и дат явно назови событие или условие, которое сравниваешь.
+Для inconsistency и needs_review заполни affected_areas (до трёх процессов)
+и consequence (что может произойти, если оставить этот вопрос без внимания).
+Опирайся на указанное условие и его контекст. Не предполагай структуру компании,
+размер убытков, штрафы или юридические последствия. Если сведений мало или статус
+match, передай пустой список и пустую строку.
 Выбери bank_appeals только для регламента кредитной организации, основной предмет
 которого — приём, регистрация или рассмотрение обращений клиентов. Для закона,
 иного договора или документа на другую тему выбери none.
+Заполняй regulatory_changes только для текста нормативного акта. Извлекай условия,
+разрешения, запреты и обязанности именно из его текста. Для каждого изменения
+укажи положение акта, практическое действие, затронутые процессы, возможное
+операционное последствие и fragment_ids с текстом нормы. Заголовок статьи и
+реквизиты без текста нормы не служат подтверждением. Не утверждай, что редакция
+действует сейчас, и не оценивай соблюдение требований организацией.
 Ответь на русском языке.
 """
 
@@ -95,6 +114,19 @@ class _ModelDocumentFinding(BaseModel):
     explanation: str
     fragment_ids: list[int]
     compared_dates: list[str]
+    affected_areas: list[str] = Field(default_factory=list)
+    consequence: str = ""
+
+
+class _ModelRegulatoryChange(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    title: str
+    provision: str
+    action: str
+    affected_areas: list[str]
+    consequence: str
+    fragment_ids: list[int]
 
 
 class _ModelDocumentReview(BaseModel):
@@ -105,6 +137,7 @@ class _ModelDocumentReview(BaseModel):
     summary: str
     normative_profile: Literal["bank_appeals", "none"]
     checks: list[_ModelDocumentFinding]
+    regulatory_changes: list[_ModelRegulatoryChange] = Field(default_factory=list)
 
 
 def ai_gotov() -> bool:
@@ -256,7 +289,9 @@ def inspect_document(chunks: list[dict]) -> dict:
     """Определить тему и сопоставить реквизиты и положения документа по тексту."""
     context = {"chunks": [{"id": index, "text": chunk["text"]} for index, chunk in enumerate(chunks)]}
     schema = _ModelDocumentReview.model_json_schema()
-    schema["properties"]["checks"]["items"] = schema.pop("$defs")["_ModelDocumentFinding"]
+    definitions = schema.pop("$defs")
+    schema["properties"]["checks"]["items"] = definitions["_ModelDocumentFinding"]
+    schema["properties"]["regulatory_changes"]["items"] = definitions["_ModelRegulatoryChange"]
     result = _structured_completion(DOCUMENT_REVIEW_PROMPT, context, _ModelDocumentReview, schema)
     checks = []
     for finding in result.checks:
@@ -265,6 +300,8 @@ def inspect_document(chunks: list[dict]) -> dict:
         evidence = _resolve_matches(chunks, finding.fragment_ids)
         if not evidence or (finding.status == "match" and len(evidence) < 2):
             continue
+        if finding.status == "match" and finding.category == "reference":
+            continue
         if finding.status != "needs_review" and _LEGAL_VERDICT.search(f"{finding.title} {finding.explanation}"):
             continue
         is_date_match = finding.status == "match" and (
@@ -272,10 +309,31 @@ def inspect_document(chunks: list[dict]) -> dict:
         )
         if is_date_match and not confirm_calendar_match(finding.compared_dates, [item["text"] for item in evidence]):
             continue
-        check = finding.model_dump(exclude={"fragment_ids", "compared_dates"})
+        check = finding.model_dump(exclude={"fragment_ids", "compared_dates", "affected_areas", "consequence"})
         if finding.category == "missing_field" or (
             finding.status == "inconsistency" and _NEEDS_CONFIRMATION.search(finding.explanation)
         ):
             check["status"] = "needs_review"
+        areas = list(dict.fromkeys(area.strip() for area in finding.affected_areas if area.strip()))[:3]
+        consequence = finding.consequence.strip()
+        if check["status"] != "match" and areas and consequence:
+            check["impact"] = {"areas": areas, "consequences": consequence}
         checks.append({**check, "evidence": evidence})
-    return {**result.model_dump(exclude={"checks"}), "checks": checks}
+    changes = []
+    for change in result.regulatory_changes:
+        if not change.fragment_ids or any(index < 0 or index >= len(chunks) for index in change.fragment_ids):
+            continue
+        evidence = _resolve_matches(chunks, change.fragment_ids)
+        if not any(len(item["text"].split()) >= 8 for item in evidence):
+            continue
+        impact = None
+        if change.affected_areas and change.consequence.strip():
+            impact = {"areas": change.affected_areas, "consequences": change.consequence}
+        changes.append({
+            "title": change.title, "provision": change.provision, "action": change.action,
+            "evidence": evidence, "impact": impact,
+        })
+    return {
+        **result.model_dump(exclude={"checks", "regulatory_changes"}),
+        "checks": checks, "regulatory_changes": changes,
+    }

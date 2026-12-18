@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import OfficialPublications from './OfficialPublications';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 
 // Адрес запущенного backend
 const API = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
@@ -36,6 +37,8 @@ type Fragment = {
   clause?: string | null;
 };
 
+type Impact = { areas: string[]; consequences: string };
+
 type Finding = {
   title: string;
   reference: string;
@@ -45,6 +48,7 @@ type Finding = {
   explanation: string;
   matches: Fragment[];
   related_fragments: Fragment[];
+  impact?: Impact | null;
   problems: string[];
   recommendations: string[];
 };
@@ -55,6 +59,7 @@ type DocumentCheck = {
   title: string;
   explanation: string;
   evidence: Fragment[];
+  impact?: Impact | null;
   source_url?: string | null;
 };
 
@@ -73,6 +78,13 @@ type DocumentReport = {
   document_summary?: string | null;
   review_summary?: Record<string, number>;
   document_checks?: DocumentCheck[];
+  regulatory_review?: {
+    changes: { title: string; provision: string; action: string; impact?: Impact | null; evidence: Fragment[] }[];
+    effective_from?: string | null;
+    effective_evidence?: Fragment[];
+    source_url?: string | null;
+    historical: boolean;
+  } | null;
 };
 
 type Member = {
@@ -143,6 +155,8 @@ function App() {
   const [token, setToken] = useState(
     localStorage.getItem('rr_token') || ''
   );
+
+  const loadPublications = useCallback((query: string) => api(`/api/requirements/official?${query}`, token), [token]);
 
   const [user, setUser] = useState<User | null>(null);
   const [orgs, setOrgs] = useState<Org[]>([]);
@@ -596,6 +610,7 @@ function App() {
   const nav = [
     ['overview', 'Обзор', '⌂'],
     ['documents', 'Документы', '▤'],
+    ['monitoring', 'Изменения', '≡'],
     ['team', 'Команда', '♧'],
     ['profile', 'Профиль', '○'],
   ];
@@ -683,7 +698,9 @@ function App() {
                 ? 'Обзор'
                 : page === 'documents'
                   ? 'Документы'
-                  : page === 'team'
+                  : page === 'monitoring'
+                    ? 'Нормативные изменения'
+                    : page === 'team'
                     ? 'Команда организации'
                     : 'Профиль'}
             </h2>
@@ -824,6 +841,8 @@ function App() {
               />
             </section>
           </>
+        ) : page === 'monitoring' ? (
+          <OfficialPublications load={loadPublications} />
         ) : page === 'documents' ? (
           <section className="panel">
             <div className="section-head">
@@ -1131,6 +1150,64 @@ function DocTable({
   );
 }
 
+function FragmentQuotes({ fragments, title }: { fragments: Fragment[]; title: string }) {
+  if (!fragments.length) return null;
+  const locations: Record<string, string> = { page: 'стр.', paragraph: 'абзац', table: 'таблица' };
+  return (
+    <div className="fragment-quotes">
+      <b>{title}</b>
+      {fragments.map((fragment, index) => (
+        <figure key={index}>
+          <blockquote>{fragment.text}</blockquote>
+          <figcaption>
+            {fragment.source} · {locations[fragment.location_kind] || fragment.location_kind} {fragment.page_or_para}
+            {fragment.clause && ` · п. ${fragment.clause}`}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
+function ImpactDetails({ impact }: { impact?: Impact | null }) {
+  if (!impact) return null;
+  return (
+    <div className="finding-impact">
+      <b>Возможное влияние на организацию</b>
+      <p>{impact.areas.join(' · ')}</p>
+      <p>{impact.consequences}</p>
+    </div>
+  );
+}
+
+function downloadAnalysis(report: DocumentReport) {
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `analysis-${report.document_id}.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function DocumentCheckCard({ check, statusLabel }: { check: DocumentCheck; statusLabel: string }) {
+  return (
+    <article className="finding-card">
+      <div className="finding-title">
+        <b>{check.title}</b>
+        <span className={`status ${check.status}`}>{statusLabel}</span>
+      </div>
+      <p>{check.explanation}</p>
+      <FragmentQuotes
+        fragments={check.evidence || []}
+        title={check.status === 'match' ? 'Фрагменты для сверки' : 'Фрагменты для проверки'}
+      />
+      <ImpactDetails impact={check.impact} />
+      {check.source_url && <a href={check.source_url} target="_blank" rel="noreferrer">Источник</a>}
+    </article>
+  );
+}
+
 function ReportModal({
   report,
   onClose,
@@ -1147,6 +1224,16 @@ function ReportModal({
     match: 'Совпадение',
     inconsistency: 'Несоответствие',
   };
+  const hasRequirements = Boolean(report.findings?.length);
+  const reviewStatuses = ['match', 'needs_review', 'inconsistency'];
+  const checks = report.document_checks || [];
+  const reviewOrder: Record<string, number> = { needs_review: 0, inconsistency: 1 };
+  const actionableChecks = checks.filter((check) => check.status !== 'match')
+    .sort((first, second) => (reviewOrder[first.status] ?? 2) - (reviewOrder[second.status] ?? 2));
+  const matches = checks.filter((check) => check.status === 'match');
+  const totals = hasRequirements
+    ? Object.entries(report.summary || {})
+    : reviewStatuses.map((status) => [status, checks.filter((check) => check.status === status).length] as const);
 
   return (
     <div className="report-backdrop" role="presentation" onClick={onClose}>
@@ -1157,7 +1244,10 @@ function ReportModal({
             <h2>{report.document_name}</h2>
             <p className="muted">Модель: {report.model} · Фрагментов: {report.extracted_fragments}</p>
           </div>
-          <button className="outline" onClick={onClose}>Закрыть</button>
+          <div className="report-actions">
+            <button className="outline" onClick={() => downloadAnalysis(report)}>Скачать JSON</button>
+            <button className="outline" onClick={onClose}>Закрыть</button>
+          </div>
         </div>
 
         {report.document_summary && (
@@ -1170,9 +1260,9 @@ function ReportModal({
         )}
 
         <div className="report-section">
-          <h3>Итоги проверки требований</h3>
+          <h3>{hasRequirements ? 'Итоги проверки требований' : 'Итоги проверки документа'}</h3>
           <div className="report-stats">
-            {Object.entries(report.summary || {}).map(([key, value]) => (
+            {totals.map(([key, value]) => (
               <div className="report-stat" key={key}>
                 <strong>{value}</strong><span>{statusNames[key] || key}</span>
               </div>
@@ -1190,6 +1280,12 @@ function ReportModal({
               </div>
               <p><b>Источник:</b> {item.reference}</p>
               <p>{item.explanation}</p>
+              <FragmentQuotes
+                fragments={item.matches || []}
+                title={item.status === 'must_change' ? 'Фрагменты для изменения' : item.status === 'needs_review' ? 'Фрагменты для проверки' : 'Фрагменты, на которых основан вывод'}
+              />
+              <FragmentQuotes fragments={item.related_fragments || []} title="Похожие фрагменты для дополнительной проверки" />
+              <ImpactDetails impact={item.impact} />
               {item.problems?.length > 0 && <><b>Проблемы</b><ul>{item.problems.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
               {item.recommendations?.length > 0 && <><b>Рекомендации</b><ul>{item.recommendations.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
               {item.source_url && <a href={item.source_url} target="_blank" rel="noreferrer">Открыть источник</a>}
@@ -1197,16 +1293,26 @@ function ReportModal({
           )) : <p className="muted">В отчёте нет отдельных выводов по нормативным требованиям.</p>}
         </div>
 
-        {!!report.document_checks?.length && (
+        {!!checks.length && (
           <div className="report-section">
             <h3>Проверка согласованности документа</h3>
-            {report.document_checks.map((item, index) => (
-              <article className="finding-card" key={`${item.title}-${index}`}>
-                <div className="finding-title"><b>{item.title}</b><span className={`status ${item.status}`}>{statusNames[item.status] || item.status}</span></div>
-                <p>{item.explanation}</p>
-                {item.source_url && <a href={item.source_url} target="_blank" rel="noreferrer">Источник</a>}
-              </article>
+            {actionableChecks.map((check, index) => (
+              <DocumentCheckCard key={`${check.title}-${index}`} check={check} statusLabel={statusNames[check.status] || check.status} />
             ))}
+            {!!matches.length && (
+              <details className="report-matches" key={report.document_id}>
+                <summary>
+                  <span>Совпадения — {matches.length}</span>
+                  <span className="report-matches-action" aria-hidden="true">
+                    <span className="report-matches-show">Показать</span>
+                    <span className="report-matches-hide">Скрыть</span>
+                  </span>
+                </summary>
+                {matches.map((check, index) => (
+                  <DocumentCheckCard key={`${check.title}-${index}`} check={check} statusLabel={statusNames.match} />
+                ))}
+              </details>
+            )}
           </div>
         )}
 

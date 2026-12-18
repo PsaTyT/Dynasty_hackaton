@@ -118,6 +118,8 @@ def test_document_review_rejects_unsupported_law_and_date_matches(ai, monkeypatc
             {
                 "category": "date", "status": "inconsistency", "title": "Разные даты начала по маршрутам",
                 "explanation": "Необходимо проверить обоснованность разных дат.",
+                "affected_areas": ["Планирование работ", "Планирование работ"],
+                "consequence": "Команды могут использовать разные даты начала.",
                 "fragment_ids": [0, 1], "compared_dates": [],
             },
         ],
@@ -131,6 +133,10 @@ def test_document_review_rejects_unsupported_law_and_date_matches(ai, monkeypatc
         })
 
     monkeypatch.setattr(ai, "_open_session", lambda: httpx.Client(transport=httpx.MockTransport(respond)))
-    assert [(check["status"], check["title"]) for check in ai.inspect_document(chunks)["checks"]] == [
-        ("needs_review", "Разные даты начала по маршрутам"),
-    ]
+    check, = ai.inspect_document(chunks)["checks"]
+    assert (check["status"], check["title"]) == ("needs_review", "Разные даты начала по маршрутам")
+    assert check["evidence"] == chunks
+    assert check["impact"] == {
+        "areas": ["Планирование работ"],
+        "consequences": "Команды могут использовать разные даты начала.",
+    }

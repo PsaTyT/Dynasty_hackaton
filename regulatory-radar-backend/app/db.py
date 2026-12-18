@@ -3,7 +3,9 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from collections.abc import Sequence
+from contextlib import closing
+from datetime import date, datetime, timezone
 
 from .config import DB_PATH
 
@@ -19,6 +21,7 @@ def _zapros(sql, params=(), fetch=None):
     with _lock:
         conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.create_function("casefold", 1, lambda value: (value or "").casefold())
         try:
             cur = conn.execute(sql, params)
             if fetch == "one":
@@ -529,6 +532,205 @@ def finish_analysis(doc_id: str, *, report: str | None = None, error: str | None
             )
 
 
+def replace_ready_report(doc_id: str, previous: str, report: str) -> bool:
+    return bool(_zapros(
+        """
+        UPDATE documents SET analysis_report = ?
+        WHERE id = ? AND status = 'ready' AND analysis_report = ? RETURNING id
+        """,
+        (report, doc_id, previous),
+        fetch="scalar",
+    ))
+
+
+def create_norm_catalog() -> None:
+    _zapros("""
+        CREATE TABLE IF NOT EXISTS review_norm_catalog (
+            id TEXT PRIMARY KEY, profile TEXT NOT NULL, reference TEXT NOT NULL,
+            source_url TEXT NOT NULL, requirement TEXT NOT NULL, candidate_pattern TEXT NOT NULL,
+            local_rule TEXT, requires_evidence INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    _zapros("""
+        CREATE TABLE IF NOT EXISTS review_act_snapshots (
+            id TEXT PRIMARY KEY, publication_id TEXT NOT NULL, published_on TEXT NOT NULL,
+            effective_on TEXT, fetched_at TEXT NOT NULL, state TEXT NOT NULL, body TEXT,
+            source_url TEXT NOT NULL, title TEXT NOT NULL
+        )
+    """)
+    _zapros("""
+        CREATE INDEX IF NOT EXISTS review_act_by_publication
+        ON review_act_snapshots(publication_id, fetched_at)
+    """)
+    _zapros("""
+        CREATE TABLE IF NOT EXISTS review_norm_editions (
+            norm_id TEXT NOT NULL, snapshot_id TEXT NOT NULL, requirement TEXT NOT NULL, reference TEXT, source_url TEXT,
+            PRIMARY KEY (norm_id, snapshot_id)
+        )
+    """)
+    edition_columns = {row["name"] for row in _zapros("PRAGMA table_info(review_norm_editions)", fetch="all")}
+    if "reference" not in edition_columns:
+        _zapros("ALTER TABLE review_norm_editions ADD COLUMN reference TEXT")
+    if "source_url" not in edition_columns:
+        _zapros("ALTER TABLE review_norm_editions ADD COLUMN source_url TEXT")
+    _zapros("""
+        CREATE TABLE IF NOT EXISTS review_rechecks (
+            doc_id TEXT NOT NULL, norm_id TEXT NOT NULL, edition_id TEXT NOT NULL,
+            state TEXT NOT NULL, retry_at TEXT NOT NULL, lease TEXT NOT NULL,
+            PRIMARY KEY (doc_id, norm_id, edition_id)
+        )
+    """)
+
+
+def register_review_norm(record: dict) -> None:
+    _zapros("""
+        INSERT INTO review_norm_catalog (
+            id, profile, reference, source_url, requirement, candidate_pattern, local_rule, requires_evidence
+        ) VALUES (
+            :id, :profile, :reference, :source_url, :requirement, :candidate_pattern, :local_rule, :requires_evidence
+        )
+        ON CONFLICT(id) DO NOTHING
+    """, record)
+
+
+def list_review_norms(profile: str | None = None, *, as_of: str | None = None) -> list[dict]:
+    date_limit = as_of or date.today().isoformat()
+    rows = _zapros("""
+        SELECT n.*, e.requirement AS edition_text, e.reference AS edition_reference, a.effective_on, a.id AS edition_id,
+               COALESCE(e.source_url, a.source_url) AS edition_url, a.title AS edition_title
+        FROM review_norm_catalog n
+        LEFT JOIN review_norm_editions e ON e.rowid = (
+            SELECT e2.rowid FROM review_norm_editions e2
+            JOIN review_act_snapshots a2 ON a2.id = e2.snapshot_id
+            WHERE e2.norm_id = n.id AND a2.effective_on <= :day AND a2.published_on <= :day
+              AND NOT EXISTS (
+                SELECT 1 FROM review_act_snapshots newer
+                WHERE newer.publication_id = a2.publication_id AND newer.body IS NOT NULL
+                  AND newer.effective_on <= :day
+                  AND (newer.fetched_at, newer.rowid) > (a2.fetched_at, a2.rowid)
+              )
+            ORDER BY a2.effective_on DESC, a2.published_on DESC, a2.fetched_at DESC, a2.rowid DESC
+            LIMIT 1
+        )
+        LEFT JOIN review_act_snapshots a ON a.id = e.snapshot_id
+        WHERE :profile IS NULL OR n.profile = :profile
+        ORDER BY n.id
+    """, {"day": date_limit, "profile": profile}, fetch="all")
+    return [dict(row) for row in rows]
+
+
+def pending_official_texts(source_ids: tuple[str, ...], earliest: str, retry_before: str, limit: int):
+    names = ",".join("?" for _ in source_ids)
+    rows = _zapros(f"""
+        SELECT r.* FROM requirements r
+        WHERE r.source_id IN ({names}) AND r.published_at >= ?
+        AND NOT EXISTS (
+            SELECT 1 FROM review_act_snapshots a
+            WHERE a.publication_id = r.id AND a.fetched_at >= ?
+        )
+        ORDER BY r.published_at DESC, r.id LIMIT ?
+    """, (*source_ids, earliest, retry_before, limit), fetch="all")
+    return [dict(row) for row in rows]
+
+
+def edition_source_links(edition_ids: Sequence[str]) -> dict[tuple[str, str], str]:
+    if not edition_ids:
+        return {}
+    rows = _zapros("""
+        SELECT snapshot_id, norm_id, source_url FROM review_norm_editions
+        WHERE source_url IS NOT NULL AND snapshot_id IN (SELECT value FROM json_each(?))
+    """, (json.dumps(list(set(edition_ids))),), fetch="all")
+    return {(row["snapshot_id"], row["norm_id"]): row["source_url"] for row in rows}
+
+
+def save_official_snapshot(
+    snapshot: dict, editions: dict[str, str], *, catalog: Sequence[dict] = (), summary: str | None = None,
+    links: dict[str, str] | None = None,
+) -> None:
+    with _lock, closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.executemany("""
+            INSERT INTO review_norm_catalog
+                (id, profile, reference, source_url, requirement, candidate_pattern, local_rule, requires_evidence)
+            VALUES (:id, :profile, :reference, :source_url, :requirement, :candidate_pattern, :local_rule, :requires_evidence)
+            ON CONFLICT(id) DO NOTHING
+        """, catalog)
+        conn.execute("""
+            INSERT INTO review_act_snapshots
+                (id, publication_id, published_on, effective_on, fetched_at, state, body, source_url, title)
+            VALUES (:id, :publication_id, :published_on, :effective_on, :fetched_at, :state, :body, :source_url, :title)
+            ON CONFLICT(id) DO UPDATE SET fetched_at = excluded.fetched_at, state = excluded.state,
+                                         effective_on = excluded.effective_on, source_url = excluded.source_url
+        """, snapshot)
+        conn.execute("DELETE FROM review_norm_editions WHERE snapshot_id = ?", (snapshot["id"],))
+        references = {row["id"]: row["reference"] for row in catalog}
+        conn.executemany("""
+            INSERT INTO review_norm_editions(norm_id, snapshot_id, requirement, reference, source_url)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+        """, [(norm_id, snapshot["id"], text, references.get(norm_id), (links or {}).get(norm_id))
+              for norm_id, text in editions.items()])
+        if snapshot["body"] is not None:
+            conn.execute("UPDATE requirements SET effective_at = ?, text = COALESCE(?, text) WHERE id = ?",
+                         (snapshot["effective_on"], summary, snapshot["publication_id"]))
+
+
+def pending_edition_documents(
+    norm_id: str, edition_id: str, now: str, limit: int, *, use_model: bool = False,
+) -> list[dict]:
+    rows = _zapros("""
+        SELECT d.* FROM documents d
+        LEFT JOIN review_rechecks j ON j.doc_id = d.id AND j.norm_id = ? AND j.edition_id = ?
+        WHERE d.status = 'ready' AND d.org_id IS NOT NULL
+          AND d.analysis_requested = 1 AND d.analysis_report IS NOT NULL
+          AND (j.doc_id IS NULL OR (j.state IN ('running', 'retry') AND j.retry_at <= ?)
+               OR (? AND j.state IN ('reviewed', 'current'))
+               OR (j.state = 'historical' AND CASE WHEN json_valid(d.analysis_report)
+                   THEN COALESCE(json_extract(d.analysis_report, '$.auto_norm_selection.pinned_date'), 0) = 0
+                   ELSE 0 END))
+        ORDER BY d.created_at, d.id LIMIT ?
+    """, (norm_id, edition_id, now, use_model, limit), fetch="all")
+    return [dict(row) for row in rows]
+
+
+def claim_edition_recheck(
+    key: tuple[str, str, str], now: str, retry_at: str, *, use_model: bool = False,
+) -> str | None:
+    lease = uuid.uuid4().hex
+    return _zapros("""
+        INSERT INTO review_rechecks (doc_id, norm_id, edition_id, state, retry_at, lease)
+        VALUES (?, ?, ?, 'running', ?, ?)
+        ON CONFLICT(doc_id, norm_id, edition_id) DO UPDATE SET
+            state = 'running', retry_at = excluded.retry_at, lease = excluded.lease
+        WHERE (review_rechecks.state IN ('running', 'retry') AND review_rechecks.retry_at <= ?)
+           OR review_rechecks.state = 'historical'
+           OR (? AND review_rechecks.state IN ('reviewed', 'current'))
+        RETURNING lease
+    """, (*key, retry_at, lease, now, use_model), fetch="scalar")
+
+
+def finish_edition_recheck(
+    key: tuple[str, str, str], lease: str, state: str, *, previous: str | None = None, report: str | None = None,
+) -> bool:
+    with _lock, closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        cursor = conn.execute("""
+            UPDATE review_rechecks SET state = ?
+            WHERE doc_id = ? AND norm_id = ? AND edition_id = ? AND lease = ? AND state = 'running'
+        """, (state, *key, lease))
+        if not cursor.rowcount:
+            return False
+        if report is not None:
+            cursor = conn.execute("""
+                UPDATE documents SET analysis_report = ?
+                WHERE id = ? AND status = 'ready' AND analysis_report = ?
+            """, (report, key[0], previous))
+            if not cursor.rowcount:
+                conn.execute("""
+                    UPDATE review_rechecks SET state = 'retry'
+                    WHERE doc_id = ? AND norm_id = ? AND edition_id = ? AND lease = ?
+                """, (*key, lease))
+                return False
+        return True
+
+
 def interrupt_analyses():
     _zapros(
         """
@@ -555,8 +757,8 @@ def _update_fields(table: str, key_col: str, key_val, fields: dict, allowed: set
 
 
 # ---------- normativnye trebovaniya (monitoring) ----------
-def create_requirement(req: dict):
-    _zapros(
+def create_requirement(req: dict, *, if_missing: bool = False):
+    return _zapros(
         """
         INSERT INTO requirements
             (id, title, text, source_name, source_url, category, applicability,
@@ -566,8 +768,9 @@ def create_requirement(req: dict):
             (:id, :title, :text, :source_name, :source_url, :category, :applicability,
              :published_at, :effective_at, :status, :source_id, :external_id,
              :created_by, :created_at, :updated_at)
-        """,
+        """ + (" ON CONFLICT(id) DO NOTHING RETURNING id" if if_missing else ""),
         {"source_id": None, "external_id": None, **req},
+        fetch="scalar" if if_missing else None,
     )
 
 
@@ -594,10 +797,15 @@ def list_requirements(
     published_to=None,
     limit=None,
     offset=0,
+    source_ids: tuple[str, ...] = (),
 ):
     sql = "SELECT * FROM requirements"
     where = []
     params = []
+    if source_ids:
+        placeholders = ", ".join("?" for _ in source_ids)
+        where.append(f"source_id IN ({placeholders})")
+        params.extend(source_ids)
     if status:
         where.append("status = ?")
         params.append(status)
@@ -607,7 +815,10 @@ def list_requirements(
     if applicability:
         where.append("applicability = ?")
         params.append(applicability)
-    if q:
+    if q and source_ids:
+        where.append("(instr(casefold(title), ?) > 0 OR instr(casefold(text), ?) > 0)")
+        params.extend([q.casefold(), q.casefold()])
+    elif q:
         where.append("(title LIKE ? OR text LIKE ?)")
         params += [f"%{q}%", f"%{q}%"]
     if published_from:
@@ -618,7 +829,7 @@ def list_requirements(
         params.append(published_to)
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY created_at DESC"
+    sql += " ORDER BY published_at DESC, created_at DESC, id" if source_ids else " ORDER BY created_at DESC"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params += [limit, offset]
@@ -864,7 +1075,7 @@ def list_docs_with_reports(org_id: str):
 
 
 # ---------- istochniki monitoringa ----------
-def create_source(source: dict):
+def create_source(source: dict, *, if_missing: bool = False):
     _zapros(
         """
         INSERT INTO sources
@@ -873,7 +1084,7 @@ def create_source(source: dict):
         VALUES
             (:id, :org_id, :name, :url, :category, :applicability, :interval_hours,
              :is_active, :created_by, :created_at)
-        """,
+        """ + (" ON CONFLICT(id) DO NOTHING" if if_missing else ""),
         {
             "category": None,
             "applicability": None,

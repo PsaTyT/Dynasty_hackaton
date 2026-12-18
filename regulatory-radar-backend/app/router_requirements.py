@@ -1,7 +1,9 @@
 # router_requirements.py — normativnye trebovaniya (monitoring)
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from . import db, security
+from . import db, monitoring, security
 from .deps import current_user, user_has_perm_anywhere
 from .schemas import RequirementIn, RequirementOut, RequirementUpdate
 
@@ -65,6 +67,45 @@ def spisok_trebovanij(
             offset=offset,
         )
     ]
+
+
+@router.get("/official")
+def list_official_publications(
+    status: str | None = Query(None),
+    q: str | None = Query(None, max_length=200),
+    source: str | None = Query(None),
+    published_from: date | None = Query(None),
+    published_to: date | None = Query(None),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: dict = Depends(current_user),
+):
+    sources = monitoring.OFFICIAL_SOURCES
+    if source and source not in sources:
+        raise HTTPException(status_code=422, detail="Неизвестный официальный источник.")
+    if published_from and published_to and published_from > published_to:
+        raise HTTPException(status_code=422, detail="Начальная дата позже конечной.")
+    rows = db.list_requirements(
+        source_ids=(source,) if source else tuple(sources),
+        status=status, q=q,
+        published_from=published_from.isoformat() if published_from else None,
+        published_to=published_to.isoformat() if published_to else None,
+        limit=limit + 1, offset=offset,
+    )
+    return {
+        "items": [RequirementOut(**row) for row in rows[:limit]],
+        "has_more": len(rows) > limit,
+        "sources": [
+            {
+                "id": source_id,
+                "name": name,
+                "last_status": state.get("last_status"),
+                "last_checked_at": state.get("last_checked_at"),
+            }
+            for source_id, (name, _) in sources.items()
+            for state in [db.get_source(source_id) or {}]
+        ],
+    }
 
 
 @router.get("/{req_id}", response_model=RequirementOut)

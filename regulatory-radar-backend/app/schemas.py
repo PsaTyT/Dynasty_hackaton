@@ -121,6 +121,11 @@ class DocumentFragment(BaseModel):
     clause: str | None = None
 
 
+class OrganizationalImpact(BaseModel):
+    areas: list[str]
+    consequences: str
+
+
 class RequirementFinding(BaseModel):
     title: str
     reference: str
@@ -132,6 +137,7 @@ class RequirementFinding(BaseModel):
     related_fragments: list[DocumentFragment]
     problems: list[str]
     recommendations: list[str]
+    impact: OrganizationalImpact | None = None
 
 
 ReviewStatus = Literal["match", "inconsistency", "needs_review"]
@@ -144,6 +150,9 @@ class DocumentCheck(BaseModel):
     explanation: str
     evidence: list[DocumentFragment]
     source_url: str | None = None
+    impact: OrganizationalImpact | None = None
+    reference_document_id: str | None = None
+    rule_id: str | None = None
 
 
 class DateMention(BaseModel):
@@ -163,6 +172,48 @@ class LegalReference(BaseModel):
     source_url: str | None = None
 
 
+class RegulatoryChange(BaseModel):
+    title: str
+    provision: str
+    action: str
+    impact: OrganizationalImpact | None = None
+    evidence: list[DocumentFragment]
+
+
+class RegulatoryReview(BaseModel):
+    changes: list[RegulatoryChange] = Field(default_factory=list)
+    effective_from: date | None = None
+    effective_evidence: list[DocumentFragment] = Field(default_factory=list)
+    source_url: str | None = None
+    historical: bool = False
+
+
+class NormReview(BaseModel):
+    norm_id: str
+    reference: str
+    source_url: str
+    requirement: str
+    status: AnalysisStatus
+    explanation: str
+    evidence: list[DocumentFragment] = Field(default_factory=list)
+    method: Literal["local", "gigachat"]
+    edition_id: str | None = None
+    effective_on: date | None = None
+    rechecked_at: str | None = None
+
+
+class NormReviewRequest(BaseModel):
+    norm_ids: list[str] = Field(min_length=1, max_length=5)
+    use_model: bool = False
+
+
+class NormSelection(BaseModel):
+    profile: Literal["guarantee", "employment", "bank_account", "unknown"]
+    norm_ids: list[str] = Field(default_factory=list)
+    as_of: date | None = None
+    pinned_date: bool = False
+
+
 class DocumentReport(BaseModel):
     document_id: str
     document_name: str
@@ -180,6 +231,10 @@ class DocumentReport(BaseModel):
     document_checks: list[DocumentCheck] = Field(default_factory=list)
     dates: list[DateMention] = Field(default_factory=list)
     legal_references: list[LegalReference] = Field(default_factory=list)
+    regulatory_review: RegulatoryReview | None = None
+    local_checks_version: int = 0
+    norm_reviews: list[NormReview] = Field(default_factory=list)
+    auto_norm_selection: NormSelection | None = None
 
 
 # ---------- normativnye trebovaniya (monitoring) ----------
