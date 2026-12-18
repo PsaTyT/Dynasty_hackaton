@@ -106,6 +106,7 @@ def init_db():
     _init_extra_tables()
     _migrate_users()
     _migrate_requirements()
+    _migrate_sources()
 
 
 def _migrate_orgs():
@@ -128,6 +129,12 @@ def _migrate_requirements():
         _zapros("ALTER TABLE requirements ADD COLUMN source_id TEXT")
     if "external_id" not in cols:
         _zapros("ALTER TABLE requirements ADD COLUMN external_id TEXT")
+
+
+def _migrate_sources():
+    cols = [r["name"] for r in (_zapros("PRAGMA table_info(sources)", fetch="all") or [])]
+    if cols and "fail_count" not in cols:
+        _zapros("ALTER TABLE sources ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0")
 
 
 def _init_extra_tables():
@@ -238,6 +245,7 @@ def _init_extra_tables():
             last_checked_at TEXT,
             last_status TEXT,
             last_error TEXT,
+            fail_count INTEGER NOT NULL DEFAULT 0,
             created_by TEXT,
             created_at TEXT NOT NULL
         )
@@ -1001,7 +1009,15 @@ def list_active_sources():
 
 
 def mark_source_checked(source_id: str, status: str, error: str | None = None):
-    _zapros(
-        "UPDATE sources SET last_checked_at = ?, last_status = ?, last_error = ? WHERE id = ?",
-        (sejchas_utc(), status, error, source_id),
-    )
+    if status == "ok":
+        _zapros(
+            "UPDATE sources SET last_checked_at = ?, last_status = ?, last_error = ?, "
+            "fail_count = 0 WHERE id = ?",
+            (sejchas_utc(), status, error, source_id),
+        )
+    else:
+        _zapros(
+            "UPDATE sources SET last_checked_at = ?, last_status = ?, last_error = ?, "
+            "fail_count = COALESCE(fail_count, 0) + 1 WHERE id = ?",
+            (sejchas_utc(), status, error, source_id),
+        )

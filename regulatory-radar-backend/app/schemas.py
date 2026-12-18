@@ -376,6 +376,7 @@ class SourceOut(BaseModel):
     last_checked_at: Optional[str] = None
     last_status: Optional[str] = None
     last_error: Optional[str] = None
+    fail_count: int = 0
     created_by: Optional[str] = None
     created_at: str
 

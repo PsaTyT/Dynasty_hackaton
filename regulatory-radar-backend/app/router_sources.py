@@ -21,6 +21,7 @@ def _source_out(s: dict) -> SourceOut:
         last_checked_at=s.get("last_checked_at"),
         last_status=s.get("last_status"),
         last_error=s.get("last_error"),
+        fail_count=int(s.get("fail_count") or 0),
         created_by=s.get("created_by"),
         created_at=s["created_at"],
     )

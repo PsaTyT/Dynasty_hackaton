@@ -197,6 +197,39 @@ def test_is_due():
     old = datetime.fromtimestamp(now.timestamp() - 2 * 3600, tz=timezone.utc).isoformat()
     assert monitoring._is_due({"last_checked_at": old, "interval_hours": 1}, now) is True
 
+    # backoff pri oshibke: interval 1h * 2^1 = 2h
+    old_15 = datetime.fromtimestamp(now.timestamp() - 5400, tz=timezone.utc).isoformat()
+    assert (
+        monitoring._is_due(
+            {"last_checked_at": old_15, "interval_hours": 1, "last_status": "error", "fail_count": 1},
+            now,
+        )
+        is False
+    )
+    old_3 = datetime.fromtimestamp(now.timestamp() - 3 * 3600, tz=timezone.utc).isoformat()
+    assert (
+        monitoring._is_due(
+            {"last_checked_at": old_3, "interval_hours": 1, "last_status": "error", "fail_count": 1},
+            now,
+        )
+        is True
+    )
+
+
+HTML_PAGE = """<html><body>
+<a href="/news/1">Новое требование ЦБ</a>
+<a href="https://example.org/news/2">Второе новое требование</a>
+<a href="#">Коротко</a>
+</body></html>"""
+
+
+def test_parse_html():
+    items = monitoring.parse_publikacii(HTML_PAGE.encode("utf-8"), base_url="https://example.org/")
+    assert len(items) == 2
+    assert items[0]["url"] == "https://example.org/news/1"
+    assert items[1]["url"] == "https://example.org/news/2"
+    assert items[0]["external_id"] == items[0]["url"]
+
 
 # ---------- istochniki: CRUD + check ----------
 def test_istochniki_lifecycle(client, owner, org):
@@ -319,6 +352,7 @@ def test_source_check_oauth_oshibka(client, owner, org, monkeypatch):
 
     r2 = client.get(f"/api/sources/{src['id']}", headers=_auth(owner["token"]))
     assert r2.json()["last_status"] == "error"
+    assert r2.json()["fail_count"] >= 1
 
 
 # ---------- PDF ----------

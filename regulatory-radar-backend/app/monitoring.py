@@ -4,6 +4,8 @@ import json
 import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from html.parser import HTMLParser
+from urllib.parse import urljoin
 
 import httpx
 
@@ -38,7 +40,62 @@ def _child_link(elem):
     return None
 
 
-def parse_publikacii(content: bytes, content_type: str = "") -> list[dict]:
+class _LinkParser(HTMLParser):
+    """Sobiraet ssylki <a href> s tekstom iz HTML-stranicy."""
+
+    def __init__(self, base_url: str = ""):
+        super().__init__()
+        self.base_url = base_url
+        self.links = []
+        self._href = None
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href")
+            if href:
+                self._href = href
+                self._buf = []
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href is not None:
+            title = " ".join("".join(self._buf).split())
+            url = urljoin(self.base_url, self._href)
+            if len(title) >= 10 and url.startswith("http"):
+                self.links.append({"title": title, "url": url})
+            self._href = None
+            self._buf = []
+
+
+def _parse_html(text: str, base_url: str = "") -> list[dict]:
+    parser = _LinkParser(base_url)
+    try:
+        parser.feed(text)
+    except Exception:
+        return []
+    out = []
+    seen = set()
+    for link in parser.links[:80]:
+        if link["url"] in seen:
+            continue
+        seen.add(link["url"])
+        out.append(
+            {
+                "title": link["title"],
+                "url": link["url"],
+                "text": "",
+                "published_at": None,
+                "external_id": link["url"],
+            }
+        )
+    return out
+
+
+def parse_publikacii(content: bytes, content_type: str = "", base_url: str = "") -> list[dict]:
     """RSS/Atom/JSON -> spisok publikacij {title, url, text, published_at, external_id}."""
     text = content.decode("utf-8", errors="replace").strip()
     if not text:
@@ -97,7 +154,7 @@ def parse_publikacii(content: bytes, content_type: str = "") -> list[dict]:
     try:
         root = ET.fromstring(text)
     except Exception:
-        return []
+        return _parse_html(text, base_url)
 
     out = []
     for item in root.iter():
@@ -121,6 +178,10 @@ def parse_publikacii(content: bytes, content_type: str = "") -> list[dict]:
                     "external_id": ext,
                 }
             )
+    if not out:
+        html_out = _parse_html(text, base_url)
+        if html_out:
+            return html_out
     return out
 
 
@@ -131,7 +192,7 @@ def check_source(source_id: str) -> dict:
 
     try:
         content = fetch_url(source["url"])
-        items = parse_publikacii(content)
+        items = parse_publikacii(content, base_url=source["url"])
     except Exception as e:
         db.mark_source_checked(source_id, "error", str(e))
         return {"ok": False, "fetched": 0, "created": 0, "requirement_ids": [], "error": str(e)}
@@ -209,6 +270,10 @@ def _is_due(source: dict, now: datetime) -> bool:
     except Exception:
         return True
     interval = int(source.get("interval_hours") or 24)
+    if source.get("last_status") == "error":
+        # eksponencialnyj backoff pri oshibkah: interval * 2^fail_count, ne bolee nedeli
+        fails = int(source.get("fail_count") or 1)
+        interval = min(interval * (2 ** min(fails, 5)), 24 * 7)
     return (now - last_dt).total_seconds() >= interval * 3600
 
 
