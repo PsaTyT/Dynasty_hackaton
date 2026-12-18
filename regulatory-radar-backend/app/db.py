@@ -96,6 +96,7 @@ def init_db():
             error TEXT,
             analysis_requested INTEGER NOT NULL DEFAULT 0,
             analysis_report TEXT,
+            access_level TEXT NOT NULL DEFAULT 'org',
             created_at TEXT NOT NULL
         )
         """
@@ -214,6 +215,17 @@ def _init_extra_tables():
     )
     _zapros(
         """
+        CREATE TABLE IF NOT EXISTS document_access (
+            document_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            granted_by TEXT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (document_id, user_id)
+        )
+        """
+    )
+    _zapros(
+        """
         CREATE TABLE IF NOT EXISTS sources (
             id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
@@ -257,6 +269,8 @@ def _migrate_documents():
         _zapros("ALTER TABLE documents ADD COLUMN analysis_requested INTEGER NOT NULL DEFAULT 0")
     if "analysis_report" not in cols:
         _zapros("ALTER TABLE documents ADD COLUMN analysis_report TEXT")
+    if "access_level" not in cols:
+        _zapros("ALTER TABLE documents ADD COLUMN access_level TEXT NOT NULL DEFAULT 'org'")
 
 
 # ---------- polzovateli ----------
@@ -465,7 +479,7 @@ def get_doc(doc_id: str):
 def list_docs(org_id: str, status=None, limit=None, offset=0):
     sql = """
         SELECT id, org_id, uploaded_by, original_name, stored_name, ext, size_bytes, mime,
-               status, pages_or_paras, error, analysis_requested, created_at
+               status, pages_or_paras, error, analysis_requested, access_level, created_at
         FROM documents WHERE org_id = ?
     """
     params = [org_id]
@@ -878,6 +892,50 @@ def list_docs_with_reports(org_id: str):
         fetch="all",
     )
     return [dict(r) for r in (rows or [])]
+
+
+# ---------- dostup k dokumentam (ACL) ----------
+def set_document_access_level(doc_id: str, level: str):
+    _zapros("UPDATE documents SET access_level = ? WHERE id = ?", (level, doc_id))
+
+
+def add_document_access(document_id: str, user_id: str, granted_by: str):
+    _zapros(
+        "INSERT OR REPLACE INTO document_access (document_id,user_id,granted_by,created_at) "
+        "VALUES (?,?,?,?)",
+        (document_id, user_id, granted_by, sejchas_utc()),
+    )
+
+
+def remove_document_access(document_id: str, user_id: str):
+    _zapros(
+        "DELETE FROM document_access WHERE document_id = ? AND user_id = ?",
+        (document_id, user_id),
+    )
+
+
+def list_document_access(document_id: str):
+    rows = _zapros(
+        """
+        SELECT a.user_id, u.email, u.display_name, a.created_at
+        FROM document_access a
+        JOIN users u ON u.id = a.user_id
+        WHERE a.document_id = ?
+        ORDER BY a.created_at
+        """,
+        (document_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]
+
+
+def has_document_access(document_id: str, user_id: str) -> bool:
+    row = _zapros(
+        "SELECT 1 AS x FROM document_access WHERE document_id = ? AND user_id = ?",
+        (document_id, user_id),
+        fetch="one",
+    )
+    return bool(row)
 
 
 # ---------- istochniki monitoringa ----------

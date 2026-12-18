@@ -94,6 +94,7 @@ class DocOut(BaseModel):
     mime: Optional[str] = None
     status: str
     analysis_requested: bool = False
+    access_level: str = "org"
     pages_or_paras: Optional[int] = None
     error: Optional[str] = None
     created_at: str
@@ -411,3 +412,19 @@ class SessionOut(BaseModel):
     created_at: str
     expires_at: str
     is_current: bool = False
+
+
+# ---------- dostup k dokumentam (ACL) ----------
+class AccessLevelIn(BaseModel):
+    access_level: Literal["org", "restricted"]
+
+
+class DocumentAccessIn(BaseModel):
+    user_id: str
+
+
+class DocumentAccessOut(BaseModel):
+    user_id: str
+    email: str
+    display_name: Optional[str] = None
+    created_at: str

@@ -6,9 +6,30 @@ from . import ai_client, checks, db, storage
 from .config import MIME_MAP, STATUSY, UPLOAD_DIR
 from .deps import check_perm, current_user
 from .document_analysis import analyze_document
-from .schemas import DocOut, DocumentReport, StatusIn, UploadOk
+from .schemas import (
+    AccessLevelIn,
+    DocOut,
+    DocumentAccessIn,
+    DocumentAccessOut,
+    DocumentReport,
+    StatusIn,
+    UploadOk,
+)
+from .security import ROLE_PERMS
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
+
+
+def _mozhet_chitat(user: dict, doc: dict, membership: dict | None = None) -> bool:
+    """Dlya restricted-dokumenta: avtor, upravlyayushchie ACL ili yavno dopuschennye."""
+    if doc.get("access_level") != "restricted":
+        return True
+    if doc.get("uploaded_by") == user["id"]:
+        return True
+    m = membership or db.get_membership(user["id"], doc["org_id"])
+    if "document.acl" in ROLE_PERMS.get((m or {}).get("role"), set()):
+        return True
+    return db.has_document_access(doc["id"], user["id"])
 
 
 def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
@@ -17,7 +38,9 @@ def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
         raise HTTPException(status_code=404, detail="Dokument ne najden")
     if not doc.get("org_id"):
         raise HTTPException(status_code=403, detail="Dokument ne privyazan k organizacii")
-    check_perm(user, doc["org_id"], perm)
+    m = check_perm(user, doc["org_id"], perm)
+    if not _mozhet_chitat(user, doc, m):
+        raise HTTPException(status_code=403, detail="Net dostupa k etomu dokumentu")
     return doc
 
 
@@ -96,8 +119,9 @@ def spisok_dokumentov(
     offset: int = Query(0, ge=0),
     user: dict = Depends(current_user),
 ):
-    check_perm(user, org_id, "document.read")
-    return [DocOut(**d) for d in db.list_docs(org_id, status=status, limit=limit, offset=offset)]
+    m = check_perm(user, org_id, "document.read")
+    dokumenty = db.list_docs(org_id, status=status, limit=limit, offset=offset)
+    return [DocOut(**d) for d in dokumenty if _mozhet_chitat(user, d, m)]
 
 
 @router.get("/{doc_id}", response_model=DocOut)
@@ -161,3 +185,72 @@ def udalit_dokument(doc_id: str, user: dict = Depends(current_user)):
     storage.udali_fajl(UPLOAD_DIR / doc["stored_name"])
     db.delete_doc(doc_id)
     return {"ok": True, "deleted": doc_id}
+
+
+@router.patch("/{doc_id}/access-level", response_model=DocOut)
+def izmenit_uroven_dostupa(doc_id: str, body: AccessLevelIn, user: dict = Depends(current_user)):
+    doc = db.get_doc(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Dokument ne najden")
+    check_perm(user, doc["org_id"], "document.acl")
+    db.set_document_access_level(doc_id, body.access_level)
+    db.add_audit(
+        doc["org_id"],
+        user["id"],
+        "document.acl_level",
+        "document",
+        doc_id,
+        {"access_level": body.access_level},
+    )
+    return DocOut(**db.get_doc(doc_id))
+
+
+@router.get("/{doc_id}/access", response_model=list[DocumentAccessOut])
+def spisok_dostupa(doc_id: str, user: dict = Depends(current_user)):
+    doc = db.get_doc(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Dokument ne najden")
+    check_perm(user, doc["org_id"], "document.acl")
+    return [DocumentAccessOut(**r) for r in db.list_document_access(doc_id)]
+
+
+@router.post("/{doc_id}/access", response_model=DocumentAccessOut, status_code=201)
+def vydat_dostup(doc_id: str, body: DocumentAccessIn, user: dict = Depends(current_user)):
+    doc = db.get_doc(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Dokument ne najden")
+    check_perm(user, doc["org_id"], "document.acl")
+    if not db.get_user(body.user_id):
+        raise HTTPException(status_code=422, detail="Polzovatel ne najden")
+    if not db.get_membership(body.user_id, doc["org_id"]):
+        raise HTTPException(status_code=422, detail="Polzovatel ne uchastnik organizacii")
+
+    db.add_document_access(doc_id, body.user_id, user["id"])
+    db.add_audit(
+        doc["org_id"],
+        user["id"],
+        "document.acl_grant",
+        "document",
+        doc_id,
+        {"user_id": body.user_id},
+    )
+    row = next((r for r in db.list_document_access(doc_id) if r["user_id"] == body.user_id), None)
+    return DocumentAccessOut(**row)
+
+
+@router.delete("/{doc_id}/access/{user_id}")
+def otobrat_dostup(doc_id: str, user_id: str, user: dict = Depends(current_user)):
+    doc = db.get_doc(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Dokument ne najden")
+    check_perm(user, doc["org_id"], "document.acl")
+    db.remove_document_access(doc_id, user_id)
+    db.add_audit(
+        doc["org_id"],
+        user["id"],
+        "document.acl_revoke",
+        "document",
+        doc_id,
+        {"user_id": user_id},
+    )
+    return {"ok": True, "removed": user_id}
