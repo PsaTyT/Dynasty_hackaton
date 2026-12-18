@@ -425,6 +425,23 @@ def delete_expired_sessions():
     _zapros("DELETE FROM sessions WHERE expires_at < ?", (sejchas_utc(),))
 
 
+def list_sessions(user_id: str):
+    rows = _zapros(
+        "SELECT created_at, expires_at, token_hash FROM sessions WHERE user_id = ? "
+        "ORDER BY created_at DESC",
+        (user_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]
+
+
+def delete_other_sessions(user_id: str, keep_token_hash: str):
+    _zapros(
+        "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+        (user_id, keep_token_hash),
+    )
+
+
 # ---------- dokumenty ----------
 def insert_doc(doc: dict):
     _zapros(

@@ -116,3 +116,46 @@ def test_security_headers(client):
 def test_cors(client):
     r = client.get("/health", headers={"Origin": "http://localhost:5173"})
     assert r.headers.get("access-control-allow-origin") in ("*", "http://localhost:5173")
+
+
+def test_sessii_upravlenie(client):
+    email = "sec_sessions@bank.ru"
+    r = _reg(client, email)
+    assert r.status_code == 201
+    h1 = {"Authorization": f"Bearer {r.json()['token']}"}
+
+    r2 = client.post("/api/auth/login", json={"email": email, "password": "secret123"})
+    assert r2.status_code == 200
+    h2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+
+    s = client.get("/api/auth/sessions", headers=h1)
+    assert s.status_code == 200
+    assert len(s.json()) >= 2
+    assert sum(1 for x in s.json() if x["is_current"]) == 1
+
+    # ottzyvaem vse, krome tekuschej (h2)
+    assert client.post("/api/auth/sessions/revoke-others", headers=h2).status_code == 200
+    assert client.get("/api/auth/me", headers=h1).status_code == 401
+    assert client.get("/api/auth/me", headers=h2).status_code == 200
+
+    # logout-all
+    assert client.post("/api/auth/logout-all", headers=h2).status_code == 200
+    assert client.get("/api/auth/me", headers=h2).status_code == 401
+
+
+def test_smena_parolya_otzyvaet_drugie_sessii(client):
+    email = "sec_chpw_sess@bank.ru"
+    r = _reg(client, email)
+    h1 = {"Authorization": f"Bearer {r.json()['token']}"}
+    r2 = client.post("/api/auth/login", json={"email": email, "password": "secret123"})
+    h2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+
+    r3 = client.post(
+        "/api/auth/change-password",
+        json={"old_password": "secret123", "new_password": "newsecret1"},
+        headers=h2,
+    )
+    assert r3.status_code == 200
+    # tekuschaya sessiya zhiva, drugaya otzyvaetsya
+    assert client.get("/api/auth/me", headers=h2).status_code == 200
+    assert client.get("/api/auth/me", headers=h1).status_code == 401

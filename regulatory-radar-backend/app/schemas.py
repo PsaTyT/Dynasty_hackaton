@@ -405,3 +405,9 @@ class TokenIssuedOut(BaseModel):
     ok: bool = True
     message: str
     dev_token: Optional[str] = None
+
+
+class SessionOut(BaseModel):
+    created_at: str
+    expires_at: str
+    is_current: bool = False

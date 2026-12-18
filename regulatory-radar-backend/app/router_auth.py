@@ -27,6 +27,7 @@ from .schemas import (
     ProfileUpdate,
     RegisterIn,
     ResetPasswordIn,
+    SessionOut,
     TokenIssuedOut,
     TokenOut,
     UserOut,
@@ -150,6 +151,34 @@ def vyhod(request: Request, user: dict = Depends(current_user)):
     return {"ok": True}
 
 
+@router.get("/sessions", response_model=list[SessionOut])
+def moi_sessii(request: Request, user: dict = Depends(current_user)):
+    token = vzyat_token(request)
+    current_hash = security.hesh_token(token) if token else None
+    return [
+        SessionOut(
+            created_at=s["created_at"],
+            expires_at=s["expires_at"],
+            is_current=(s["token_hash"] == current_hash),
+        )
+        for s in db.list_sessions(user["id"])
+    ]
+
+
+@router.post("/logout-all")
+def vyhod_otovsudu(user: dict = Depends(current_user)):
+    db.delete_user_sessions(user["id"])
+    return {"ok": True}
+
+
+@router.post("/sessions/revoke-others")
+def otmenit_chuzhie_sessii(request: Request, user: dict = Depends(current_user)):
+    token = vzyat_token(request)
+    if token:
+        db.delete_other_sessions(user["id"], security.hesh_token(token))
+    return {"ok": True}
+
+
 @router.get("/me", response_model=MeOut)
 def ya(user: dict = Depends(current_user)):
     orgs = db.list_user_orgs(user["id"])
@@ -166,7 +195,7 @@ def obnovit_profil(body: ProfileUpdate, user: dict = Depends(current_user)):
 
 
 @router.post("/change-password")
-def smenit_parol(body: PasswordChangeIn, user: dict = Depends(current_user)):
+def smenit_parol(body: PasswordChangeIn, request: Request, user: dict = Depends(current_user)):
     if not security.proverit_parol(body.old_password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Nevernyj tekuschij parol")
     if not security.parol_dostatochno_nadezhnyj(body.new_password):
@@ -174,6 +203,13 @@ def smenit_parol(body: PasswordChangeIn, user: dict = Depends(current_user)):
             status_code=422, detail="Novyj parol: ne menee 8 simvolov, dolzhny byt bukva i cifra"
         )
     db.update_password(user["id"], security.hesh_parol(body.new_password))
+
+    # posle smeny parolya ostavim tolko tekuschuyu sessiyu
+    token = vzyat_token(request)
+    if token:
+        db.delete_other_sessions(user["id"], security.hesh_token(token))
+    else:
+        db.delete_user_sessions(user["id"])
     return {"ok": True}
 
 
