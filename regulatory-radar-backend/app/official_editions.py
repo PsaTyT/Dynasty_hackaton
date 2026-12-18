@@ -14,7 +14,7 @@ import httpx
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from . import db, official_rules, pravo
+from . import db, official_rules, pdf_ocr, pravo
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +202,7 @@ def _pdf_reader(data: bytes) -> PdfReader:
 
 def _official_pdf(url: str) -> PdfReader:
     with httpx.Client(timeout=12, follow_redirects=False) as client:
-        return _pdf_reader(pravo.read_bounded(client, official_pdf_url(url), _MAX_PDF_BYTES))
+        return _pdf_reader(pravo.read_bounded(client, official_pdf_url(url), _MAX_PDF_BYTES, total_seconds=75))
 
 
 @dataclass(frozen=True)
@@ -236,8 +236,8 @@ def _pdf_text(reader: PdfReader) -> tuple[str, ...]:
     if len(reader.pages) > 350:
         raise ValueError("В PDF слишком много страниц.")
     fragments, size = [], 0
-    for page in reader.pages:
-        text = _WRAPPED_WORD.sub("", page.extract_text() or "")
+    for page_text in pdf_ocr.page_texts(reader, readable):
+        text = _WRAPPED_WORD.sub("", page_text)
         size += len(text)
         if size > _MAX_TEXT:
             raise ValueError("Текст акта превышает допустимый размер.")
@@ -266,9 +266,7 @@ def _source_page(
 
 
 def readable(text: str) -> bool:
-    words = re.findall(r"[a-zа-яё]{3,}", text, re.I)
-    mixed = sum(bool(re.search("[a-z]", word, re.I) and re.search("[а-яё]", word, re.I)) for word in words)
-    return len(words) >= 12 and mixed * 10 < len(words)
+    return pdf_ocr.usable_text(text, min_words=12)
 
 
 @lru_cache(maxsize=6)

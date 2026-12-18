@@ -18,6 +18,14 @@ DB_PATH = Path(os.environ.get("RADAR_DB", BASE_DIR / "radar.db"))
 # limit razmera fajla v megabajtah
 MAX_FILE_SIZE_MB = int(os.environ.get("RADAR_MAX_MB", 15))
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
+_PORTABLE_OCR = BASE_DIR / ".ocr"
+_PORTABLE_TESSERACT = _PORTABLE_OCR / ("tesseract.exe" if os.name == "nt" else "tesseract")
+OCR_TESSERACT = os.environ.get("RADAR_OCR_TESSERACT", "").strip()
+OCR_TESSDATA = os.environ.get("RADAR_OCR_TESSDATA", "").strip()
+if not OCR_TESSERACT and _PORTABLE_TESSERACT.is_file():
+    OCR_TESSERACT = str(_PORTABLE_TESSERACT)
+    OCR_TESSDATA = OCR_TESSDATA or str(_PORTABLE_OCR / "tessdata")
+OCR_TESSERACT = OCR_TESSERACT or "tesseract"
 
 # kakie rasshireniya puskaem v sistemu
 ALLOWED_EXT = {"pdf", "doc", "docx"}

@@ -10,7 +10,7 @@ from typing import get_args
 from docx import Document
 from pypdf import PdfReader
 
-from . import ai_client, db
+from . import ai_client, db, pdf_ocr
 from .config import AI_MODEL, UPLOAD_DIR
 from .consistency_rules import RULESET_VERSION, refresh_consistency_checks
 from .document_facts import inspect_facts
@@ -113,8 +113,12 @@ def _text_blocks(path: Path, extension: str) -> Iterator[tuple[str, str, int]]:
         reader = PdfReader(path)
         if reader.is_encrypted:
             reader.decrypt("")
-        for number, page in enumerate(reader.pages, 1):
-            yield page.extract_text() or "", "page", number
+        try:
+            pages = pdf_ocr.page_texts(reader, pdf_ocr.usable_text)
+            for number, text in enumerate(pages, 1):
+                yield text, "page", number
+        except pdf_ocr.PdfOcrError as error:
+            raise DocumentAnalysisError(str(error)) from error
         return
     if extension == "doc":
         try:
@@ -154,7 +158,7 @@ def _extract_fragments(doc: dict) -> list[DocumentFragment]:
                 )
             )
     if not fragments:
-        raise DocumentAnalysisError("Текст не найден. Для сканированного PDF нужен файл с текстовым слоем.")
+        raise DocumentAnalysisError("Текст не найден. Нужен PDF с текстовым слоем или скан, пригодный для OCR.")
     return fragments
 
 
