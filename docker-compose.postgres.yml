@@ -1,0 +1,27 @@
+# Opt-in PostgreSQL instead of SQLite.
+# Usage (from repo root):
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: regradar
+      POSTGRES_USER: regradar
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-regradar}
+    volumes:
+      - radar_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U regradar -d regradar"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+  backend:
+    environment:
+      DATABASE_URL: postgresql://regradar:${POSTGRES_PASSWORD:-regradar}@db:5432/regradar
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  radar_pg:

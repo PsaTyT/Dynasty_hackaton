@@ -84,6 +84,8 @@ class MemberOut(BaseModel):
     display_name: Optional[str] = None
     position: Optional[str] = None
     role: str
+    documents_count: int = 0
+    tasks_count: int = 0
 
 
 # ---------- dokumenty ----------
@@ -498,3 +500,35 @@ class NotificationSettingsOut(BaseModel):
 
 class ActiveOrgIn(BaseModel):
     org_id: str
+
+
+# ---------- dashboard (glavnaya stranica) ----------
+class DashboardRecentDocument(BaseModel):
+    id: str
+    original_name: str
+    status: str
+    created_at: str
+
+
+class DashboardRecentRequirement(BaseModel):
+    id: str
+    title: str
+    status: str
+    published_at: Optional[str] = None
+
+
+class DashboardOut(BaseModel):
+    org_id: str
+    generated_at: str
+    documents_total: int
+    documents_by_status: dict[str, int]
+    documents_need_analysis: int
+    risks_total: int
+    risks_by_status: dict[str, int]
+    tasks_total: int
+    tasks_by_status: dict[str, int]
+    tasks_overdue: int
+    requirements_total: int
+    requirements_by_status: dict[str, int]
+    recent_documents: list[DashboardRecentDocument]
+    recent_requirements: list[DashboardRecentRequirement]

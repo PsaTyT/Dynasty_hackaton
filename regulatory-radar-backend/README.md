@@ -224,18 +224,35 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 
 БД и uploads живут в `/data` (volume). CI для тестов: `.github/workflows/backend-tests.yml`.
 
+С PostgreSQL (опционально):
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+```
+
+## PostgreSQL (опционально)
+
+По умолчанию используется SQLite. Если задан `DATABASE_URL=postgresql://...` (в `.env`
+или окружении), приложение работает через PostgreSQL (драйвер `psycopg`). Схема и миграции
+создаются автоматически при старте. Пример: `postgresql://regradar:regradar@localhost:5432/regradar`.
+
+Проверено: весь набор тестов проходит и на SQLite, и на PostgreSQL 16.2
+(`DATABASE_URL=postgresql://...` → `pytest -q`). В CI для этого отдельный job `test-postgres`.
+
 ## Инфраструктура
 
 - SQLite: режим WAL и `busy_timeout=5s`; периодическая очистка истёкших сессий,
   токенов подтверждения и приглашений (`db.cleanup_expired`).
+- PostgreSQL: opt-in через `DATABASE_URL` (`psycopg`), тот же набор SQL; `docker-compose.postgres.yml`.
 - `/health` проверяет БД и возвращает `{"status":"alive","db":"ok","version":"0.3.0"}`;
   Docker `HEALTHCHECK` использует его.
 - Docker: non-root пользователь `regradar`, volume `/data`, healthcheck образа; compose с `init: true`.
-- CI (`.github/workflows/backend-tests.yml`): установка зависимостей, `compileall`, `pip check`, pytest.
+- CI (`.github/workflows/backend-tests.yml`): установка зависимостей, `compileall`, `pip check`,
+  pytest на SQLite + отдельный job `test-postgres` на PostgreSQL 16.
 - HTTPS: пример reverse-proxy `deploy/nginx.conf.example` (nginx + Let's Encrypt).
 - Бэкап: `.\.venv\Scripts\python.exe scripts\backup_db.py` — копия SQLite (sqlite backup API)
   и `uploads/` в `backups/` (в git не попадает).
-- Ограничения: rate limit — в памяти процесса; PostgreSQL/S3/очередь — следующий этап.
+- Ограничения: rate limit — в памяти процесса; S3/MinIO и очередь — вне MVP.
 
 ## Демо-данные (seed)
 
@@ -280,7 +297,7 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 | GET | `/api/orgs` | — | мои организации |
 | GET | `/api/orgs/{id}` | членство | организация + моя роль |
 | PATCH | `/api/orgs/{id}` | org.manage | изменить поля организации |
-| GET | `/api/orgs/{id}/members` | членство | участники |
+| GET | `/api/orgs/{id}/members` | member.view | участники + `documents_count`, `tasks_count` |
 | POST | `/api/orgs/{id}/members` | member.manage | добавить по email: `{email, role}` |
 | PATCH | `/api/orgs/{id}/members/{user_id}` | member.manage | сменить роль: `{role}` |
 | DELETE | `/api/orgs/{id}/members/{user_id}` | member.manage | удалить участника |
@@ -296,7 +313,7 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 | Метод | Путь | Право | Назначение |
 | --- | --- | --- | --- |
 | POST | `/api/documents/upload?org_id=&analyze=true` | document.upload | загрузка файла (multipart, поле `file`) |
-| GET | `/api/documents?org_id=` | document.read | список; фильтры `status`, `limit`, `offset` |
+| GET | `/api/documents?org_id=` | document.read | список; фильтры `status`, `q` (имя файла), `ext`, `uploaded_by`, `limit`, `offset` |
 | GET | `/api/documents/{id}` | document.read | карточка документа |
 | POST | `/api/documents/{id}/analysis` | document.update | запустить/повторить GigaChat-анализ |
 | GET | `/api/documents/{id}/report` | document.read | JSON-отчёт после анализа |
@@ -312,7 +329,8 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 Для `restricted`-документа список `/api/documents` показывает его только автору,
 `OWNER` / `ORG_ADMIN` и явно допущенным сотрудникам. Корпоративные документы
 (`access_level = org`) видят `OWNER`, `ORG_ADMIN` и `COMPLIANCE_MANAGER`; `EMPLOYEE` —
-только свои и выданные, `VIEWER` — только выданные.
+только свои и выданные, `VIEWER` — только выданные. Каждое чтение `restricted`-документа
+пишется в журнал аудита событием `document.read_restricted`.
 
 ### Нормативные требования (мониторинг)
 
@@ -349,6 +367,7 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 
 | Метод | Путь | Право | Назначение |
 | --- | --- | --- | --- |
+| GET | `/api/reports/dashboard?org_id=` | report.read | дашборд главной: документы/риски/задачи/требования + последние записи |
 | GET | `/api/reports/summary?org_id=` | report.read | сводка по организации (JSON) |
 | GET | `/api/reports/summary.pdf?org_id=` | report.read | сводка по организации (PDF-файл) |
 | GET | `/api/reports/documents?org_id=` | report.read | документы: findings_total, by_status |
@@ -415,11 +434,15 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-75 тестов, сеть не нужна. Используются временные пути через env
+78 тестов, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
 Новые возможности проверяются в `tests/test_features.py`, `tests/test_stage2.py`,
 `tests/test_security.py`, `tests/test_acl.py`, `tests/test_reports_ext.py`,
-`tests/test_profile_ext.py`, `tests/test_roles5.py`; сквозной сценарий — `tests/test_e2e.py`.
+`tests/test_profile_ext.py`, `tests/test_roles5.py`, `tests/test_final.py`;
+сквозной сценарий — `tests/test_e2e.py`.
+
+Тесты проходят на двух СУБД: SQLite (по умолчанию) и PostgreSQL — задайте
+`DATABASE_URL=postgresql://...` перед `pytest -q` (в CI это job `test-postgres`).
 
 ## Подключение GigaChat
 
@@ -452,7 +475,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 - Сканированные PDF (без текстового слоя) загружаются, но текст не извлекается — нужен OCR.
 - Из DOC извлекается основной текст Word 97–2003. Переходы по ссылкам и встроенные объекты не обрабатываются.
 - Хранилище — локальный диск (для продакшена — S3/MinIO).
-- БД — SQLite (для продакшена — PostgreSQL).
+- БД — SQLite по умолчанию или PostgreSQL при `DATABASE_URL`.
 - Фоновая обработка и планировщик рассчитаны на один процесс бэкенда.
 - Если SMTP не настроен, письма пишутся в `outbox.log`, а токены возвращаются в ответе (dev-режим).
 - HTML-источники: извлекаются ссылки `<a href>` (без сложного скрейпинга).
@@ -462,5 +485,5 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 - эмбеддинги/RAG для поиска по внутренним документам и классификация публикаций;
 - OCR сканированных PDF;
-- PostgreSQL, S3/MinIO, очередь задач;
-- полноценный HTML-скрейпинг, 5-ролевая матрица из ТЗ, версии отчётов.
+- S3/MinIO и очередь задач;
+- полноценный HTML-скрейпинг, версии отчётов.

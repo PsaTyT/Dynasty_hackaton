@@ -1,22 +1,63 @@
 # db.py — baza RegRadar: polzovateli, organizacii, chlenstvo, sessii, dokumenty
 import json
+import re
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
 
-from .config import DB_PATH
+from .config import DATABASE_URL, DB_PATH
 
 _lock = threading.Lock()
+
+# PostgreSQL — opt-in cherez DATABASE_URL=postgresql://...; po umolchaniyu SQLite.
+USE_POSTGRES = DATABASE_URL.startswith(("postgresql://", "postgres://"))
+if USE_POSTGRES:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    LIKE = "ILIKE"  # v PostgreSQL LIKE registrozavisim
+else:
+    LIKE = "LIKE"
 
 
 def sejchas_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _pg_sql(sql: str, params) -> str:
+    """Perevodit ? / :name v %s / %(name)s dlya psycopg."""
+    if isinstance(params, dict):
+        return re.sub(r":([a-zA-Z_][a-zA-Z0-9_]*)", r"%(\1)s", sql)
+    return sql.replace("?", "%s")
+
+
 def _zapros(sql, params=(), fetch=None):
-    """Uni-versalnyj zapros. fetch: 'one' | 'all' | 'scalar' | None."""
+    """Uni-versalnyj zapros (SQLite ili PostgreSQL). fetch: one|all|scalar|None."""
     with _lock:
+        if USE_POSTGRES:
+            conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+            try:
+                cur = conn.execute(_pg_sql(sql, params), params)
+                if fetch == "one":
+                    res = cur.fetchone()
+                elif fetch == "all":
+                    res = cur.fetchall()
+                elif fetch == "scalar":
+                    row = cur.fetchone()
+                    if row is None:
+                        res = None
+                    elif isinstance(row, dict):
+                        res = next(iter(row.values()), None)
+                    else:
+                        res = row[0]
+                else:
+                    res = None
+                conn.commit()
+                return res
+            finally:
+                conn.close()
+
         conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         try:
@@ -38,8 +79,9 @@ def _zapros(sql, params=(), fetch=None):
 
 
 def init_db():
-    # WAL — chtenie ne blokiruet zapis (SQLite)
-    _zapros("PRAGMA journal_mode = WAL")
+    # WAL — chtenie ne blokiruet zapis (tolko SQLite)
+    if not USE_POSTGRES:
+        _zapros("PRAGMA journal_mode = WAL")
     _zapros(
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -135,16 +177,30 @@ def _migrate_roles_to_5():
     _zapros("UPDATE memberships SET role = 'VIEWER' WHERE role = 'viewer'")
 
 
+def _kolonki_tablicy(table: str) -> list[str]:
+    """Spisok kolonok tablicy — rabotaet i v SQLite, i v PostgreSQL."""
+    if USE_POSTGRES:
+        rows = _zapros(
+            "SELECT column_name AS name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (table,),
+            fetch="all",
+        )
+    else:
+        rows = _zapros(f"PRAGMA table_info({table})", fetch="all")
+    return [r["name"] for r in (rows or [])]
+
+
 def _migrate_orgs():
     # novye polya organizacii dobavlyaem na letu
-    cols = [r["name"] for r in (_zapros("PRAGMA table_info(organizations)", fetch="all") or [])]
+    cols = _kolonki_tablicy("organizations")
     for c in ("country", "industry", "site", "contact_email"):
         if c not in cols:
             _zapros(f"ALTER TABLE organizations ADD COLUMN {c} TEXT")
 
 
 def _migrate_users():
-    cols = [r["name"] for r in (_zapros("PRAGMA table_info(users)", fetch="all") or [])]
+    cols = _kolonki_tablicy("users")
     if "email_verified" not in cols:
         _zapros("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
     if "position" not in cols:
@@ -156,7 +212,7 @@ def _migrate_users():
 
 
 def _migrate_requirements():
-    cols = [r["name"] for r in (_zapros("PRAGMA table_info(requirements)", fetch="all") or [])]
+    cols = _kolonki_tablicy("requirements")
     if "source_id" not in cols:
         _zapros("ALTER TABLE requirements ADD COLUMN source_id TEXT")
     if "external_id" not in cols:
@@ -164,7 +220,7 @@ def _migrate_requirements():
 
 
 def _migrate_sources():
-    cols = [r["name"] for r in (_zapros("PRAGMA table_info(sources)", fetch="all") or [])]
+    cols = _kolonki_tablicy("sources")
     if cols and "fail_count" not in cols:
         _zapros("ALTER TABLE sources ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0")
 
@@ -300,7 +356,7 @@ def _init_extra_tables():
 
 def _migrate_documents():
     # staraya baza (bez org_id/uploaded_by) — dobavim kolonki na letu
-    cols = [r["name"] for r in (_zapros("PRAGMA table_info(documents)", fetch="all") or [])]
+    cols = _kolonki_tablicy("documents")
     if "org_id" not in cols:
         _zapros("ALTER TABLE documents ADD COLUMN org_id TEXT")
     if "uploaded_by" not in cols:
@@ -457,7 +513,9 @@ def list_user_orgs(user_id: str):
 # ---------- chlenstvo i roli ----------
 def add_membership(user_id: str, org_id: str, role: str):
     _zapros(
-        "INSERT OR REPLACE INTO memberships (user_id,org_id,role,created_at) VALUES (?,?,?,?)",
+        "INSERT INTO memberships (user_id,org_id,role,created_at) VALUES (?,?,?,?) "
+        "ON CONFLICT (user_id, org_id) DO UPDATE SET "
+        "role = excluded.role, created_at = excluded.created_at",
         (user_id, org_id, role, sejchas_utc()),
     )
 
@@ -474,7 +532,11 @@ def get_membership(user_id: str, org_id: str):
 def list_members(org_id: str):
     rows = _zapros(
         """
-        SELECT u.id AS user_id, u.email, u.display_name, u.position, m.role, m.created_at
+        SELECT u.id AS user_id, u.email, u.display_name, u.position, m.role, m.created_at,
+               (SELECT COUNT(*) FROM documents d
+                 WHERE d.org_id = m.org_id AND d.uploaded_by = m.user_id) AS documents_count,
+               (SELECT COUNT(*) FROM tasks t
+                 WHERE t.org_id = m.org_id AND t.assignee_id = m.user_id) AS tasks_count
         FROM memberships m
         JOIN users u ON u.id = m.user_id
         WHERE m.org_id = ?
@@ -565,6 +627,9 @@ def delete_other_sessions(user_id: str, keep_token_hash: str):
 
 # ---------- dokumenty ----------
 def insert_doc(doc: dict):
+    params = {"analysis_requested": 0, **doc}
+    # v PostgreSQL INTEGER-kolonka ne prinimaet Python bool
+    params["analysis_requested"] = int(bool(params.get("analysis_requested")))
     _zapros(
         """
         INSERT INTO documents
@@ -574,7 +639,7 @@ def insert_doc(doc: dict):
             (:id, :org_id, :uploaded_by, :original_name, :stored_name, :ext, :size_bytes,
              :mime, :status, :pages_or_paras, :error, :analysis_requested, :created_at)
         """,
-        {"analysis_requested": False, **doc},
+        params,
     )
 
 
@@ -583,7 +648,7 @@ def get_doc(doc_id: str):
     return dict(row) if row else None
 
 
-def list_docs(org_id: str, status=None, limit=None, offset=0):
+def list_docs(org_id: str, status=None, limit=None, offset=0, q=None, ext=None, uploaded_by=None):
     sql = """
         SELECT id, org_id, uploaded_by, original_name, stored_name, ext, size_bytes, mime,
                status, pages_or_paras, error, analysis_requested, access_level, created_at
@@ -593,6 +658,15 @@ def list_docs(org_id: str, status=None, limit=None, offset=0):
     if status:
         sql += " AND status = ?"
         params.append(status)
+    if q:
+        sql += f" AND original_name {LIKE} ?"
+        params.append(f"%{q}%")
+    if ext:
+        sql += " AND ext = ?"
+        params.append(ext.lower().lstrip("."))
+    if uploaded_by:
+        sql += " AND uploaded_by = ?"
+        params.append(uploaded_by)
     sql += " ORDER BY created_at DESC"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
@@ -746,7 +820,7 @@ def list_requirements(
         where.append("applicability = ?")
         params.append(applicability)
     if q:
-        where.append("(title LIKE ? OR text LIKE ?)")
+        where.append(f"(title {LIKE} ? OR text {LIKE} ?)")
         params += [f"%{q}%", f"%{q}%"]
     if published_from:
         where.append("published_at >= ?")
@@ -1022,8 +1096,10 @@ def set_document_access_level(doc_id: str, level: str):
 
 def add_document_access(document_id: str, user_id: str, granted_by: str):
     _zapros(
-        "INSERT OR REPLACE INTO document_access (document_id,user_id,granted_by,created_at) "
-        "VALUES (?,?,?,?)",
+        "INSERT INTO document_access (document_id,user_id,granted_by,created_at) "
+        "VALUES (?,?,?,?) "
+        "ON CONFLICT (document_id, user_id) DO UPDATE SET "
+        "granted_by = excluded.granted_by, created_at = excluded.created_at",
         (document_id, user_id, granted_by, sejchas_utc()),
     )
 

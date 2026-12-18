@@ -15,6 +15,10 @@ UPLOAD_DIR = Path(os.environ.get("RADAR_UPLOADS", BASE_DIR / "uploads"))
 TMP_DIR = UPLOAD_DIR / "tmp"
 DB_PATH = Path(os.environ.get("RADAR_DB", BASE_DIR / "radar.db"))
 
+# PostgreSQL (opt-in): DATABASE_URL=postgresql://user:pass@host:5432/db
+# Esli ne zadan — ispolzuetsya SQLite iz DB_PATH.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+
 # limit razmera fajla v megabajtah
 MAX_FILE_SIZE_MB = int(os.environ.get("RADAR_MAX_MB", 15))
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024

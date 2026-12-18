@@ -26,7 +26,8 @@
 - нормативные требования: CRUD, поиск и фильтры по статусу/категории/датам/применимости;
 - задачи (план действий): ответственный, срок, приоритет, статусы;
 - отчёты: сводка, документы, риски, распределение задач, требования за период (JSON и PDF), PDF по документу;
-- ACL документов (`restricted`), выдача и отзыв доступа;
+- ACL документов (`restricted`), выдача и отзыв доступа, аудит чтения ограниченных документов;
+- дашборд главной страницы, фильтры документов (поиск, тип, автор), статистика участников;
 - профиль: должность, смена email, настройки уведомлений, активная организация;
 - безопасность: лимиты попыток входа, парольная политика, security-заголовки, CORS-whitelist, управление сессиями;
 - уведомления (включая готовность анализа и новые публикации), журнал аудита.
@@ -59,10 +60,12 @@ Docker (из корня репозитория):
 docker compose up --build
 ```
 
-Инфраструктура: SQLite WAL, healthcheck с проверкой БД, non-root Docker-образ,
-CI (`.github/workflows/backend-tests.yml`), пример HTTPS reverse-proxy
+Инфраструктура: SQLite WAL или PostgreSQL (опционально, через `DATABASE_URL`), healthcheck
+с проверкой БД, non-root Docker-образ, CI на SQLite и PostgreSQL
+(`.github/workflows/backend-tests.yml`), пример HTTPS reverse-proxy
 [`deploy/nginx.conf.example`](deploy/nginx.conf.example), бэкап
-`regulatory-radar-backend/scripts/backup_db.py`.
+`regulatory-radar-backend/scripts/backup_db.py`. С PostgreSQL:
+`docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build`.
 
 Фронтенд:
 
@@ -76,7 +79,7 @@ npm run dev
 ## Технологии
 
 - Python 3.12, FastAPI, Uvicorn;
-- SQLite (stdlib `sqlite3`);
+- SQLite (stdlib `sqlite3`) или PostgreSQL (опционально, `psycopg`);
 - PBKDF2 (stdlib `hashlib`) для паролей, `secrets` для токенов;
 - pypdf, python-docx, olefile — чтение PDF/DOC/DOCX;
 - reportlab — экспорт отчётов в PDF;
@@ -88,5 +91,5 @@ npm run dev
 
 - RAG/эмбеддинги для поиска по внутренним документам;
 - классификация публикаций и расширение нормативной базы;
-- OCR, PostgreSQL, S3/MinIO, фоновая очередь задач;
+- OCR, S3/MinIO, фоновая очередь задач;
 - полноценный HTML-скрейпинг и 5-ролевая матрица из ТЗ.

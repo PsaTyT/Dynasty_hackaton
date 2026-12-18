@@ -29,6 +29,16 @@ def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
     m = check_doc_perm(user, doc, perm)
     if not mozhet_chitat_dokument(user, doc, m):
         raise HTTPException(status_code=403, detail="Net dostupa k etomu dokumentu")
+    # TZ: obrascheniya k osobo ogranichennym materialam fiksiruem v zhurnale
+    if perm == "document.read" and doc.get("access_level") == "restricted":
+        db.add_audit(
+            doc["org_id"],
+            user["id"],
+            "document.read_restricted",
+            "document",
+            doc_id,
+            None,
+        )
     return doc
 
 
@@ -103,12 +113,23 @@ async def zagruzit_dokument(
 def spisok_dokumentov(
     org_id: str = Query(...),
     status: str | None = Query(None),
+    q: str | None = Query(None, description="Поиск по имени файла"),
+    ext: str | None = Query(None, description="Расширение: pdf, doc, docx"),
+    uploaded_by: str | None = Query(None, description="ID автора загрузки"),
     limit: int | None = Query(None, ge=1, le=200),
     offset: int = Query(0, ge=0),
     user: dict = Depends(current_user),
 ):
     m = check_perm(user, org_id, "document.read")
-    dokumenty = db.list_docs(org_id, status=status, limit=limit, offset=offset)
+    dokumenty = db.list_docs(
+        org_id,
+        status=status,
+        limit=limit,
+        offset=offset,
+        q=q,
+        ext=ext,
+        uploaded_by=uploaded_by,
+    )
     return [DocOut(**d) for d in dokumenty if mozhet_chitat_dokument(user, d, m)]
 
 

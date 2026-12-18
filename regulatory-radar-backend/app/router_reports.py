@@ -9,6 +9,9 @@ from . import db, pdf_report
 from .deps import check_perm, current_user, mozhet_chitat_dokument
 from .schemas import (
     AssigneeTasksOut,
+    DashboardOut,
+    DashboardRecentDocument,
+    DashboardRecentRequirement,
     ReportDocumentOut,
     ReportRiskOut,
     ReportSummary,
@@ -16,6 +19,7 @@ from .schemas import (
     RiskFindingOut,
     TaskDistributionOut,
 )
+from .security import ROLE_PERMS
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -200,6 +204,82 @@ def otchet_zadachi(org_id: str = Query(...), user: dict = Depends(current_user))
             )
         )
     return TaskDistributionOut(total=len(tasks), by_assignee=by_assignee, unassigned=unassigned)
+
+
+RISK_GAP_STATUSES = {"must_change", "needs_review", "insufficient_data"}
+
+
+@router.get("/dashboard", response_model=DashboardOut)
+def dashboard(org_id: str = Query(...), user: dict = Depends(current_user)):
+    """Агрегаты для главной страницы: документы, риски, задачи, требования."""
+    check_perm(user, org_id, "report.read")
+    membership = db.get_membership(user["id"], org_id) or {}
+    perms = ROLE_PERMS.get(membership.get("role"), set())
+
+    docs = _dostupnye_dokumenty(org_id, user)
+    docs_by = defaultdict(int)
+    risks_by = defaultdict(int)
+    for d in docs:
+        docs_by[d.get("status") or "unknown"] += 1
+        if not d.get("analysis_report"):
+            continue
+        try:
+            report = json.loads(d["analysis_report"])
+        except Exception:
+            continue
+        for f in report.get("findings") or []:
+            st = f.get("status") or "unknown"
+            if st in RISK_GAP_STATUSES:
+                risks_by[st] += 1
+
+    if "task.manage" in perms:
+        tasks = db.list_tasks(org_id)
+    else:
+        tasks = [t for t in db.list_tasks(org_id) if t.get("assignee_id") == user["id"]]
+    tasks_by = defaultdict(int)
+    today = db.sejchas_utc()[:10]
+    overdue = 0
+    for t in tasks:
+        tasks_by[t["status"]] += 1
+        if t.get("due_date") and t["status"] != "done" and str(t["due_date"])[:10] < today:
+            overdue += 1
+
+    reqs_by = db.count_by_status("requirements")
+
+    return DashboardOut(
+        org_id=org_id,
+        generated_at=db.sejchas_utc(),
+        documents_total=len(docs),
+        documents_by_status=dict(docs_by),
+        documents_need_analysis=sum(
+            1 for d in docs if not d.get("analysis_requested") or d.get("status") == "failed"
+        ),
+        risks_total=sum(risks_by.values()),
+        risks_by_status=dict(risks_by),
+        tasks_total=len(tasks),
+        tasks_by_status=dict(tasks_by),
+        tasks_overdue=overdue,
+        requirements_total=sum(reqs_by.values()),
+        requirements_by_status=reqs_by,
+        recent_documents=[
+            DashboardRecentDocument(
+                id=d["id"],
+                original_name=d["original_name"],
+                status=d["status"],
+                created_at=d["created_at"],
+            )
+            for d in docs[:5]
+        ],
+        recent_requirements=[
+            DashboardRecentRequirement(
+                id=r["id"],
+                title=r["title"],
+                status=r["status"],
+                published_at=r.get("published_at"),
+            )
+            for r in db.list_requirements(limit=5)
+        ],
+    )
 
 
 @router.get("/requirements", response_model=list[RequirementOut])
