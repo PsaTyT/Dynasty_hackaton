@@ -47,6 +47,8 @@ class Passage:
     reference: str
     text: str
     audience: str = ""
+    article: str | None = None
+    part: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +127,9 @@ def _location(value: str) -> str:
     return "/".join(sorted(set(locations)))
 
 
-def extract_passages(publication: dict, body: str, *, tracked: dict[str, str]) -> list[Passage]:
+def extract_passages(
+    publication: dict, body: str, *, tracked: dict[str, str], distinguish_articles: bool = False,
+) -> list[Passage]:
     number = act_number(publication["title"])
     body = re.sub(r"(?<=\d)¹", "^1", body)
     sections = list(_SECTION.finditer(body))
@@ -136,8 +140,12 @@ def extract_passages(publication: dict, body: str, *, tracked: dict[str, str]) -
     audience = ""
     is_amendment = bool(re.search(r'(?:^|[«“"])\s*о внесении изменен', publication["title"], re.I))
     passages = {}
+    article = None
     for index, section in enumerate(sections):
         label = section[2] or (section[3] if section.lastindex == 3 else None)
+        if section[1]:
+            article = label
+        part = None if section[1] else label
         end = sections[index + 1].start() if index + 1 < len(sections) else len(body)
         content = _compact(body[section.end():end])
         new_target = _target_number(content)
@@ -171,19 +179,30 @@ def extract_passages(publication: dict, body: str, *, tracked: dict[str, str]) -
             context = content[context_start:match.start()].rsplit("»", 1)[-1].rsplit("”", 1)[-1]
             parent = content[:changes[0].start()].split(":", 2)[:-1] if position else []
             location = _location(" ".join([*parent, context, match[0]]))
-            identity = f"{target}/{location}" if target and location else f"{publication['id']}/{label}/{position}"
-            reference = f"П. {label} акта" + (f" № {number}" if number else "")
+            local_key = f"{article}/{label}" if distinguish_articles and article else label
+            identity = f"{target}/{location}" if target and location else f"{publication['id']}/{local_key}/{position}"
+            reference = _reference(label, number, article, part)
             if target and "-" in target:
                 reference += f" · изменение акта № {target}"
-            passages[identity] = Passage(identity, reference, text, audience)
+            passages[identity] = Passage(identity, reference, text, audience, article, part)
         topic = topic_for(content)
         if (topic or not is_amendment) and not changes and not _IN_FORCE.search(content) and 75 <= len(content) <= 4500:
             if topic or re.search(r"обязан|запреща|вправе|долж[енныа]+|установ(?:ить|лен[а-я]*|лива[а-я]*)"
                                               r"|осуществля|предоставля|порядок|не начисля", content, re.I):
-                identity = f"{number or publication['id']}/{label}"
-                reference = (f"Ст. {label}" if section[1] else f"П. {label}") + (f" акта № {number}" if number else " акта")
-                passages[identity] = Passage(identity, reference, content)
-    return list(passages.values())[:50]
+                identity = (f"{publication['id']}/{article}/{part}" if distinguish_articles and article
+                            else f"{number or publication['id']}/{label}")
+                passages[identity] = Passage(identity, _reference(label, number, article, part), content,
+                                             article=article, part=part)
+    ranked = sorted(passages.values(), key=lambda passage: topic_for(passage.text) is None)
+    return ranked[:50]
+
+
+def _reference(label: str, number: str | None, article: str | None, part: str | None) -> str:
+    if article:
+        locator = f"Ч. {part} ст. {article}" if part else f"Ст. {article}"
+    else:
+        locator = f"П. {label}"
+    return locator + (f" акта № {number}" if number else " акта")
 
 
 def catalog_id(passage: Passage) -> str:

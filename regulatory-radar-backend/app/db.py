@@ -565,6 +565,7 @@ def create_norm_catalog() -> None:
     _zapros("""
         CREATE TABLE IF NOT EXISTS review_norm_editions (
             norm_id TEXT NOT NULL, snapshot_id TEXT NOT NULL, requirement TEXT NOT NULL, reference TEXT, source_url TEXT,
+            effective_on TEXT,
             PRIMARY KEY (norm_id, snapshot_id)
         )
     """)
@@ -573,6 +574,8 @@ def create_norm_catalog() -> None:
         _zapros("ALTER TABLE review_norm_editions ADD COLUMN reference TEXT")
     if "source_url" not in edition_columns:
         _zapros("ALTER TABLE review_norm_editions ADD COLUMN source_url TEXT")
+    if "effective_on" not in edition_columns:
+        _zapros("ALTER TABLE review_norm_editions ADD COLUMN effective_on TEXT")
     _zapros("""
         CREATE TABLE IF NOT EXISTS review_rechecks (
             doc_id TEXT NOT NULL, norm_id TEXT NOT NULL, edition_id TEXT NOT NULL,
@@ -596,20 +599,25 @@ def register_review_norm(record: dict) -> None:
 def list_review_norms(profile: str | None = None, *, as_of: str | None = None) -> list[dict]:
     date_limit = as_of or date.today().isoformat()
     rows = _zapros("""
-        SELECT n.*, e.requirement AS edition_text, e.reference AS edition_reference, a.effective_on, a.id AS edition_id,
+        SELECT n.*, e.requirement AS edition_text, e.reference AS edition_reference,
+               COALESCE(e.effective_on, a.effective_on) AS effective_on, a.id AS edition_id,
                COALESCE(e.source_url, a.source_url) AS edition_url, a.title AS edition_title
         FROM review_norm_catalog n
         LEFT JOIN review_norm_editions e ON e.rowid = (
             SELECT e2.rowid FROM review_norm_editions e2
             JOIN review_act_snapshots a2 ON a2.id = e2.snapshot_id
-            WHERE e2.norm_id = n.id AND a2.effective_on <= :day AND a2.published_on <= :day
+            WHERE e2.norm_id = n.id AND COALESCE(e2.effective_on, a2.effective_on) <= :day AND a2.published_on <= :day
               AND NOT EXISTS (
                 SELECT 1 FROM review_act_snapshots newer
                 WHERE newer.publication_id = a2.publication_id AND newer.body IS NOT NULL
-                  AND newer.effective_on <= :day
+                  AND (newer.effective_on <= :day OR EXISTS (
+                    SELECT 1 FROM review_norm_editions ne WHERE ne.snapshot_id = newer.id
+                      AND ne.norm_id = e2.norm_id AND ne.effective_on <= :day
+                  ))
                   AND (newer.fetched_at, newer.rowid) > (a2.fetched_at, a2.rowid)
               )
-            ORDER BY a2.effective_on DESC, a2.published_on DESC, a2.fetched_at DESC, a2.rowid DESC
+            ORDER BY COALESCE(e2.effective_on, a2.effective_on) DESC,
+                     a2.published_on DESC, a2.fetched_at DESC, a2.rowid DESC
             LIMIT 1
         )
         LEFT JOIN review_act_snapshots a ON a.id = e.snapshot_id
@@ -645,7 +653,7 @@ def edition_source_links(edition_ids: Sequence[str]) -> dict[tuple[str, str], st
 
 def save_official_snapshot(
     snapshot: dict, editions: dict[str, str], *, catalog: Sequence[dict] = (), summary: str | None = None,
-    links: dict[str, str] | None = None,
+    links: dict[str, str] | None = None, effective_dates: dict[str, str] | None = None,
 ) -> None:
     with _lock, closing(sqlite3.connect(DB_PATH)) as conn, conn:
         conn.executemany("""
@@ -664,9 +672,10 @@ def save_official_snapshot(
         conn.execute("DELETE FROM review_norm_editions WHERE snapshot_id = ?", (snapshot["id"],))
         references = {row["id"]: row["reference"] for row in catalog}
         conn.executemany("""
-            INSERT INTO review_norm_editions(norm_id, snapshot_id, requirement, reference, source_url)
-            VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
-        """, [(norm_id, snapshot["id"], text, references.get(norm_id), (links or {}).get(norm_id))
+            INSERT INTO review_norm_editions(norm_id, snapshot_id, requirement, reference, source_url, effective_on)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+        """, [(norm_id, snapshot["id"], text, references.get(norm_id), (links or {}).get(norm_id),
+               (effective_dates or {}).get(norm_id))
               for norm_id, text in editions.items()])
         if snapshot["body"] is not None:
             conn.execute("UPDATE requirements SET effective_at = ?, text = COALESCE(?, text) WHERE id = ?",

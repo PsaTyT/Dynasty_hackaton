@@ -123,3 +123,30 @@ def test_rule_link_uses_verified_pdf_page_only(tmp_path, monkeypatch):
     row, = db.list_review_norms("official", as_of="2026-10-01")
     assert row["edition_url"] == publication["source_url"] + "#page=2"
     assert db.edition_source_links([row["edition_id"]])[(row["edition_id"], row["id"])] == row["edition_url"]
+
+
+def test_mixed_entry_dates_activate_only_parts_covered_by_general_date(tmp_path, monkeypatch):
+    setup_catalog(tmp_path, monkeypatch)
+    publication = {
+        "id": "mixed", "title": "Федеральный закон № 880-ФЗ «О правилах обслуживания»",
+        "source_url": "https://publication.pravo.gov.ru/document/0001202612010001",
+        "source_id": "official-pravo-federal", "published_at": "2026-12-01",
+    }
+    body = (
+        "Статья 7\n"
+        "1. Организация обязана предоставлять заявителю информацию о сроках рассмотрения обращений.\n"
+        "2. Организация обязана предоставлять заявителю копии решений по результатам проверки.\n"
+        "Статья 8\n"
+        "1. Организация обязана вести отдельный журнал зарегистрированных обращений клиентов.\n"
+        "Статья 9\n"
+        "1. Настоящий Федеральный закон вступает в силу со дня его официального опубликования, "
+        "за исключением положений, для которых настоящей статьёй установлены иные сроки вступления их в силу.\n"
+        "2. Часть 2 статьи 7 и статья 8 настоящего Федерального закона вступают в силу с 1 февраля 2027 года."
+    )
+    monkeypatch.setattr(official_editions, "fetch_official_text", lambda _: body)
+    assert official_editions.import_publication(publication) == "indexed"
+    assert not any(row["edition_id"] for row in db.list_review_norms("official", as_of="2026-11-30"))
+    rows = [row for row in db.list_review_norms("official", as_of="2026-12-01") if row["edition_id"]]
+    assert [(row["edition_reference"], row["effective_on"]) for row in rows] == [
+        ("Ч. 1 ст. 7 акта № 880-ФЗ", "2026-12-01"),
+    ]

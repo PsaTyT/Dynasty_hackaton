@@ -40,7 +40,16 @@ _TRACKED = (
     ("tk-140-dismissal", "трудов", r"статью\s+140"),
 )
 _MAX_PDF_BYTES = 12 * 1024 * 1024
-_MAX_TEXT = 250_000
+_MAX_TEXT = 750_000
+_ARTICLE_START = re.compile(r"(?im)^[ \t]*статья[ \t]+(\d+(?:[.^-]\d+)*)\b")
+_NUMBER_LIST = r"\d+(?:(?:\s*[,–—-]\s*|\s+и\s+)\d+)*"
+_ARTICLE_REFERENCE = re.compile(
+    rf"\bстать(?:я|и|ю|е|ями)\s+({_NUMBER_LIST})\b", re.I,
+)
+_PART_REFERENCE = re.compile(rf"\bчаст(?:ь|и|ями)\s+({_NUMBER_LIST})\s*$", re.I)
+_SEPARATE_TERMS = re.compile(
+    r"за исключением положений, для которых настоящей стать[её]й установлены иные сроки вступления", re.I,
+)
 _CBR_SITE = "https://www.cbr.ru"
 _ISSUE_LINK = re.compile(r'<a\b[^>]*href="(?P<link>/Queries/XsltBlock/File/[^"]+)"[^>]*>(?P<text>.{0,650}?)</a>', re.S | re.I)
 _HEADING = re.compile(
@@ -56,6 +65,10 @@ def effective_date(text: str, published_on: date | None = None) -> date | None:
     clean = " ".join(text.split())
     if len(_OTHER_TIMING.findall(clean)) != 1:
         return None
+    return _entry_date(clean, published_on)
+
+
+def _entry_date(clean: str, published_on: date | None = None) -> date | None:
     statement = _ENTRY.search(clean)
     relative = _RELATIVE_ENTRY.search(clean)
     if relative and published_on and not _EXCEPTION.search(relative["tail"]):
@@ -71,6 +84,79 @@ def effective_date(text: str, published_on: date | None = None) -> date | None:
         return date(int(year), _MONTHS.index(month) + 1, int(day.strip('«»"')))
     except ValueError:
         return None
+
+
+def _numbers(value: str) -> set[str]:
+    values = set()
+    for element in re.split(r",|\bи\b", value):
+        bounds = re.split(r"\s*[-–—]\s*", element.strip())
+        if len(bounds) == 1:
+            values.add(bounds[0])
+        elif 0 <= int(bounds[1]) - int(bounds[0]) <= 300:
+            values.update(map(str, range(int(bounds[0]), int(bounds[1]) + 1)))
+    return values
+
+
+@dataclass(frozen=True)
+class ArticleDates:
+    default: date
+    enactment_article: str
+    excluded_articles: frozenset[str]
+    excluded_parts: dict[str, frozenset[str]]
+
+    def for_passage(self, passage: official_rules.Passage) -> date | None:
+        article, part = passage.article, passage.part
+        if not article or article == self.enactment_article or article in self.excluded_articles:
+            return None
+        excluded = self.excluded_parts.get(article)
+        if excluded and (not part or part in excluded or part.split(".")[0] in excluded):
+            return None
+        return self.default
+
+
+def article_dates(body: str, published_on: date) -> ArticleDates | None:
+    """Apply the general date only outside all named exceptions in the enactment article."""
+    headings = list(_ARTICLE_START.finditer(body))
+    plans = []
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(body)
+        section = body[heading.end():end]
+        if _SEPARATE_TERMS.search(" ".join(section.split())):
+            plans.append((heading[1], section))
+    if len(plans) != 1:
+        return None
+    article, section = plans[0]
+    clauses = [line for line in re.split(r"(?m)^\s*\d+[.)][ \t]+", section) if line.strip()]
+    default = None
+    exceptions = set()
+    part_exceptions: dict[str, set[str]] = {}
+    for clause in clauses:
+        clean = " ".join(clause.split())
+        if separator := _SEPARATE_TERMS.search(clean):
+            default = _entry_date(clean[:separator.start()].rstrip(", "), published_on)
+            continue
+        timing = _OTHER_TIMING.search(clean)
+        if not timing:
+            continue
+        before = clean[:timing.start()]
+        references = list(_ARTICLE_REFERENCE.finditer(before))
+        if not references:
+            return None
+        previous = 0
+        for reference in references:
+            candidates = _numbers(reference[1])
+            if not candidates:
+                return None
+            qualifier = _PART_REFERENCE.search(before[previous:reference.start()])
+            if qualifier and len(candidates) == 1:
+                part_exceptions.setdefault(next(iter(candidates)), set()).update(_numbers(qualifier[1]))
+            else:
+                exceptions.update(candidates)
+            previous = reference.end()
+    if not default or not (exceptions or part_exceptions):
+        return None
+    return ArticleDates(default, article, frozenset(exceptions),
+                        {key: frozenset(values) for key, values in part_exceptions.items()})
 
 
 def extract_replacements(text: str) -> dict[str, str]:
@@ -257,6 +343,7 @@ def import_publication(publication: dict) -> str:
         "source_url": publication["source_url"], "title": publication["title"],
     }
     editions = {}
+    effective_dates: dict[str, str] = {}
     catalog = []
     summary = None
     text, state = "", "unavailable"
@@ -284,27 +371,42 @@ def import_publication(publication: dict) -> str:
     elif text:
         snapshot["body"] = text
         date_effective = effective_date(text, published_on)
+        schedule = (article_dates(text, published_on)
+                    if not date_effective and publication.get("source_id") == "official-pravo-federal" else None)
         if date_effective:
             snapshot["effective_on"] = date_effective.isoformat()
             if publication.get("source_id") == "official-pravo-federal":
                 editions = extract_replacements(text)
-        passages = official_rules.extract_passages(publication, text, tracked=editions)
+        passages = official_rules.extract_passages(
+            publication, text, tracked=editions, distinguish_articles=schedule is not None,
+        )
         summary = official_rules.public_summary(passages, snapshot["effective_on"])
-        if date_effective:
+        if schedule:
+            summary = summary.replace(
+                "Дата вступления в силу требует подтверждения.",
+                "У положений разные сроки действия. Для сверки используются положения с подтверждённой общей датой.",
+                1,
+            )
+        if date_effective or schedule:
             for passage in passages:
+                if schedule and not (starts := schedule.for_passage(passage)):
+                    continue
                 norm_id = official_rules.catalog_id(passage)
                 catalog.append(dict(id=norm_id, profile=official_rules.PROFILE, reference=passage.reference,
                                     source_url=snapshot["source_url"], requirement=passage.text,
                                     candidate_pattern=passage.audience, local_rule=None, requires_evidence=True))
                 editions[norm_id] = passage.text
-        state = ("indexed" if editions else "stored") if date_effective else "unconfirmed_date"
+                if schedule:
+                    effective_dates[norm_id] = starts.isoformat()
+        state = "indexed" if editions else ("stored" if date_effective else "unconfirmed_date")
     pages = tuple(map(_source_words, source.pages)) if source and editions else ()
     references = {row["id"]: row["reference"] for row in catalog}
     links = {key: page for key, wording in editions.items()
              if pages and (page := _source_page(source, pages, wording, references.get(key, "")))}
     identity = hashlib.sha256((snapshot["body"] or state).encode("utf-8")).hexdigest()
     snapshot.update(id=f"{publication['id']}:{identity}", state=state)
-    db.save_official_snapshot(snapshot, editions, catalog=catalog, summary=summary, links=links)
+    db.save_official_snapshot(snapshot, editions, catalog=catalog, summary=summary, links=links,
+                              effective_dates=effective_dates)
     return state
 
 

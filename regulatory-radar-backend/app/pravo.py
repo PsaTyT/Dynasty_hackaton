@@ -33,8 +33,8 @@ def publication_number(url: str) -> str | None:
     return None
 
 
-def read_bounded(client: httpx.Client, url: str, max_bytes: int) -> bytes:
-    deadline = monotonic() + 25
+def read_bounded(client: httpx.Client, url: str, max_bytes: int, *, total_seconds: int = 25) -> bytes:
+    deadline = monotonic() + total_seconds
     with client.stream("GET", url) as response:
         response.raise_for_status()
         data = bytearray()
@@ -112,7 +112,9 @@ def original_text(number: str, *, max_chars: int) -> str | None:
         if len(variants) != 1:
             return None
         query = urlencode({"bpa": "ebpi", "ttl": 2, "t": variants[0]})
-        version = json.loads(read_bounded(client, f"{_TEXT_API}redtext?{query}", 5 * 1024 * 1024))
+        version = json.loads(read_bounded(
+            client, f"{_TEXT_API}redtext?{query}", 5 * 1024 * 1024, total_seconds=55,
+        ))
     if not isinstance(version, dict) or version.get("error") or not isinstance(version.get("redtext"), str):
         return None
     parser = _ActText()
