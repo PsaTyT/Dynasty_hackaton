@@ -469,6 +469,11 @@ def update_member_role(user_id: str, org_id: str, role: str):
 
 def remove_member(user_id: str, org_id: str):
     _zapros("DELETE FROM memberships WHERE user_id = ? AND org_id = ?", (user_id, org_id))
+    # esli eto byla aktivnaya organizaciya polzovatelya — sbrosim
+    _zapros(
+        "UPDATE users SET active_org_id = NULL WHERE id = ? AND active_org_id = ?",
+        (user_id, org_id),
+    )
 
 
 def count_admins(org_id: str) -> int:
@@ -962,7 +967,7 @@ def list_docs_with_reports(org_id: str):
 def list_docs_for_report(org_id: str):
     rows = _zapros(
         "SELECT id, original_name, status, created_at, uploaded_by, analysis_requested, "
-        "analysis_report FROM documents WHERE org_id = ? ORDER BY created_at DESC",
+        "analysis_report, access_level FROM documents WHERE org_id = ? ORDER BY created_at DESC",
         (org_id,),
         fetch="all",
     )

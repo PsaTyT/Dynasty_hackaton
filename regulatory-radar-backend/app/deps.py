@@ -73,6 +73,18 @@ def require_perm(perm: str):
     return dep
 
 
+def mozhet_chitat_dokument(user: dict, doc: dict, membership: dict | None = None) -> bool:
+    """Dlya restricted-dokumenta: avtor, upravlyayushchie ACL ili yavno dopuschennye."""
+    if doc.get("access_level") != "restricted":
+        return True
+    if doc.get("uploaded_by") == user["id"]:
+        return True
+    m = membership or db.get_membership(user["id"], doc["org_id"])
+    if "document.acl" in ROLE_PERMS.get((m or {}).get("role"), set()):
+        return True
+    return db.has_document_access(doc["id"], user["id"])
+
+
 def user_has_perm_anywhere(user: dict, perm: str) -> bool:
     """Est li pravo hotya by v odnoj organizacii polzovatelya (dlya globalnyh sushnostej)."""
     for org in db.list_user_orgs(user["id"]):

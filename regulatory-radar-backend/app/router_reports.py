@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from . import db, pdf_report
-from .deps import check_perm, current_user
+from .deps import check_perm, current_user, mozhet_chitat_dokument
 from .schemas import (
     AssigneeTasksOut,
     ReportDocumentOut,
@@ -24,13 +24,27 @@ def _blok(by_status: dict) -> dict:
     return {"total": sum(by_status.values()), "by_status": by_status}
 
 
-def _sobrat_svodku(org_id: str) -> ReportSummary:
-    docs_by = db.count_by_status("documents", org_id)
+def _dostupnye_dokumenty(org_id: str, user: dict) -> list[dict]:
+    # otchety ne dolzhny raskryvat restricted-dokumenty tem, u kogo net dostupa
+    membership = db.get_membership(user["id"], org_id)
+    return [
+        d
+        for d in db.list_docs_for_report(org_id)
+        if mozhet_chitat_dokument(user, d, membership)
+    ]
+
+
+def _sobrat_svodku(org_id: str, user: dict) -> ReportSummary:
+    docs = _dostupnye_dokumenty(org_id, user)
+    docs_by = defaultdict(int)
+    for d in docs:
+        docs_by[d.get("status") or "unknown"] += 1
+
     tasks_by = db.count_by_status("tasks", org_id)
     reqs_by = db.count_by_status("requirements")
 
     findings_by = defaultdict(int)
-    reports = db.list_docs_with_reports(org_id)
+    reports = [d for d in docs if d.get("analysis_report")]
     for row in reports:
         try:
             report = json.loads(row.get("analysis_report") or "{}")
@@ -45,7 +59,7 @@ def _sobrat_svodku(org_id: str) -> ReportSummary:
         org_id=org_id,
         generated_at=db.sejchas_utc(),
         members=len(db.list_members(org_id)),
-        documents=_blok(docs_by),
+        documents=_blok(dict(docs_by)),
         analyses={
             "documents_with_report": len(reports),
             "findings_total": sum(findings_by.values()),
@@ -59,13 +73,13 @@ def _sobrat_svodku(org_id: str) -> ReportSummary:
 @router.get("/summary", response_model=ReportSummary)
 def svodka(org_id: str = Query(...), user: dict = Depends(current_user)):
     check_perm(user, org_id, "report.read")
-    return _sobrat_svodku(org_id)
+    return _sobrat_svodku(org_id, user)
 
 
 @router.get("/summary.pdf")
 def svodka_pdf(org_id: str = Query(...), user: dict = Depends(current_user)):
     check_perm(user, org_id, "report.read")
-    summary = _sobrat_svodku(org_id)
+    summary = _sobrat_svodku(org_id, user)
     org = db.get_org(org_id) or {"id": org_id, "name": org_id}
     try:
         content = pdf_report.build_summary_pdf(org, summary.model_dump())
@@ -93,7 +107,7 @@ def _analiz_iz_otcheta(row: dict) -> dict:
 def otchet_po_dokumentam(org_id: str = Query(...), user: dict = Depends(current_user)):
     check_perm(user, org_id, "report.read")
     out = []
-    for d in db.list_docs_for_report(org_id):
+    for d in _dostupnye_dokumenty(org_id, user):
         inf = _analiz_iz_otcheta(d)
         out.append(
             ReportDocumentOut(
@@ -115,7 +129,7 @@ def otchet_riski(org_id: str = Query(...), user: dict = Depends(current_user)):
     check_perm(user, org_id, "report.read")
     gap_statuses = {"must_change", "needs_review", "insufficient_data"}
     out = []
-    for d in db.list_docs_for_report(org_id):
+    for d in _dostupnye_dokumenty(org_id, user):
         if not d.get("analysis_report"):
             continue
         try:

@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, Response
 
 from . import ai_client, checks, db, pdf_report, storage
 from .config import MIME_MAP, STATUSY, UPLOAD_DIR
-from .deps import check_perm, current_user
+from .deps import check_perm, current_user, mozhet_chitat_dokument
 from .document_analysis import analyze_document
 from .schemas import (
     AccessLevelIn,
@@ -17,21 +17,7 @@ from .schemas import (
     StatusIn,
     UploadOk,
 )
-from .security import ROLE_PERMS
-
 router = APIRouter(prefix="/api/documents", tags=["documents"])
-
-
-def _mozhet_chitat(user: dict, doc: dict, membership: dict | None = None) -> bool:
-    """Dlya restricted-dokumenta: avtor, upravlyayushchie ACL ili yavno dopuschennye."""
-    if doc.get("access_level") != "restricted":
-        return True
-    if doc.get("uploaded_by") == user["id"]:
-        return True
-    m = membership or db.get_membership(user["id"], doc["org_id"])
-    if "document.acl" in ROLE_PERMS.get((m or {}).get("role"), set()):
-        return True
-    return db.has_document_access(doc["id"], user["id"])
 
 
 def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
@@ -41,7 +27,7 @@ def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
     if not doc.get("org_id"):
         raise HTTPException(status_code=403, detail="Dokument ne privyazan k organizacii")
     m = check_perm(user, doc["org_id"], perm)
-    if not _mozhet_chitat(user, doc, m):
+    if not mozhet_chitat_dokument(user, doc, m):
         raise HTTPException(status_code=403, detail="Net dostupa k etomu dokumentu")
     return doc
 
@@ -123,7 +109,7 @@ def spisok_dokumentov(
 ):
     m = check_perm(user, org_id, "document.read")
     dokumenty = db.list_docs(org_id, status=status, limit=limit, offset=offset)
-    return [DocOut(**d) for d in dokumenty if _mozhet_chitat(user, d, m)]
+    return [DocOut(**d) for d in dokumenty if mozhet_chitat_dokument(user, d, m)]
 
 
 @router.get("/{doc_id}", response_model=DocOut)

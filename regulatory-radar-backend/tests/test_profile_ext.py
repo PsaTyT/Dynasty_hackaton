@@ -186,3 +186,31 @@ def test_aktivnaya_organizaciya(client, owner, org):
     # chuzhaya organizaciya — nelzya
     r2 = client.patch("/api/auth/active-org", json={"org_id": org["id"]}, headers=h)
     assert r2.status_code == 403
+
+
+def test_aktivnaya_org_sbrasyvaetsya_pri_udalenii(client, owner, org):
+    u = _reg(client, "pe_active_remove@bank.ru", "ActiveRem")
+    h = _auth(u["token"])
+
+    assert (
+        client.post(
+            f"/api/orgs/{org['id']}/members",
+            json={"email": "pe_active_remove@bank.ru", "role": "manager"},
+            headers=_auth(owner["token"]),
+        ).status_code
+        == 201
+    )
+    assert (
+        client.patch("/api/auth/active-org", json={"org_id": org["id"]}, headers=h).status_code
+        == 200
+    )
+    assert client.get("/api/auth/me", headers=h).json()["active_org_id"] == org["id"]
+
+    assert (
+        client.delete(
+            f"/api/orgs/{org['id']}/members/{u['user']['id']}",
+            headers=_auth(owner["token"]),
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/auth/me", headers=h).json()["active_org_id"] is None

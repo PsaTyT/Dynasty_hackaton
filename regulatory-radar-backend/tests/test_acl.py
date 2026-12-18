@@ -138,6 +138,28 @@ def test_acl_restricted_document(client, owner, org, viewer, manager):
         == 403
     )
 
+    # otchety tozhe ne raskryvayut restricted-dokument
+    rep_viewer = client.get(
+        "/api/reports/documents", params={"org_id": org["id"]}, headers=_auth(viewer["token"])
+    )
+    assert rep_viewer.status_code == 200
+    assert all(d["id"] != doc_id for d in rep_viewer.json())
+
+    rep_owner = client.get(
+        "/api/reports/documents", params={"org_id": org["id"]}, headers=_auth(owner["token"])
+    )
+    assert any(d["id"] == doc_id for d in rep_owner.json())
+
+    sum_viewer = client.get(
+        "/api/reports/summary", params={"org_id": org["id"]}, headers=_auth(viewer["token"])
+    ).json()
+    assert sum_viewer["documents"]["total"] == 0
+
+    sum_owner = client.get(
+        "/api/reports/summary", params={"org_id": org["id"]}, headers=_auth(owner["token"])
+    ).json()
+    assert sum_owner["documents"]["total"] >= 1
+
     # owner vidit
     assert client.get(f"/api/documents/{doc_id}", headers=_auth(owner["token"])).status_code == 200
 
@@ -149,6 +171,12 @@ def test_acl_restricted_document(client, owner, org, viewer, manager):
     )
     assert r.status_code == 201, r.text
     assert client.get(f"/api/documents/{doc_id}", headers=_auth(viewer["token"])).status_code == 200
+
+    sum_viewer2 = client.get(
+        "/api/reports/summary", params={"org_id": org["id"]}, headers=_auth(viewer["token"])
+    ).json()
+    assert sum_viewer2["documents"]["total"] == 1
+
     vids = [
         d["id"]
         for d in client.get(
