@@ -68,3 +68,14 @@ SOURCE_DEFAULT_INTERVAL_HOURS = int(os.environ.get("RADAR_SOURCE_INTERVAL_H", 24
 
 # vremya zhizni tokenov podtverzhdeniya pochty / sbrosa parolya
 AUTH_TOKEN_TTL_HOURS = int(os.environ.get("RADAR_AUTH_TOKEN_TTL_H", 24))
+
+# --- zashchita ot perebora (schetchiki v pamyati processa) ---
+LOGIN_MAX_FAILS = int(os.environ.get("RADAR_LOGIN_MAX_FAILS", 5))
+LOGIN_WINDOW_SECONDS = int(os.environ.get("RADAR_LOGIN_WINDOW_S", 900))
+LOGIN_IP_MAX_FAILS = int(os.environ.get("RADAR_LOGIN_IP_MAX_FAILS", 30))
+REGISTER_LIMIT = int(os.environ.get("RADAR_REGISTER_LIMIT", 100))
+REGISTER_WINDOW_SECONDS = int(os.environ.get("RADAR_REGISTER_WINDOW_S", 3600))
+FORGOT_LIMIT = int(os.environ.get("RADAR_FORGOT_LIMIT", 5))
+FORGOT_WINDOW_SECONDS = int(os.environ.get("RADAR_FORGOT_WINDOW_S", 3600))
+RESEND_LIMIT = int(os.environ.get("RADAR_RESEND_LIMIT", 5))
+RESEND_WINDOW_SECONDS = int(os.environ.get("RADAR_RESEND_WINDOW_S", 3600))

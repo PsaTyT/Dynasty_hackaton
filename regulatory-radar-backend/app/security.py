@@ -97,3 +97,10 @@ def email_pohozh_na_pravdu(pochta: str) -> bool:
         return False
     local, _, domain = pochta.partition("@")
     return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
+
+
+def parol_dostatochno_nadezhnyj(parol: str) -> bool:
+    """Minimum: 8 simvolov, est bukva i cifra."""
+    if not parol or len(parol) < 8:
+        return False
+    return any(ch.isalpha() for ch in parol) and any(ch.isdigit() for ch in parol)

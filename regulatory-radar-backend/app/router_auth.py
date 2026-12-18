@@ -3,8 +3,21 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from . import db, mailer, security
-from .config import AUTH_TOKEN_TTL_HOURS, FRONTEND_URL, SESSION_TTL_HOURS
+from . import db, mailer, ratelimit, security
+from .config import (
+    AUTH_TOKEN_TTL_HOURS,
+    FORGOT_LIMIT,
+    FORGOT_WINDOW_SECONDS,
+    FRONTEND_URL,
+    LOGIN_IP_MAX_FAILS,
+    LOGIN_MAX_FAILS,
+    LOGIN_WINDOW_SECONDS,
+    REGISTER_LIMIT,
+    REGISTER_WINDOW_SECONDS,
+    RESEND_LIMIT,
+    RESEND_WINDOW_SECONDS,
+    SESSION_TTL_HOURS,
+)
 from .deps import current_user, vzyat_token
 from .schemas import (
     ForgotPasswordIn,
@@ -21,6 +34,10 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 def _novaya_sessiya(user_id: str) -> str:
@@ -62,12 +79,20 @@ def _user_out(user: dict) -> UserOut:
 
 
 @router.post("/register", response_model=TokenOut, status_code=201)
-def registraciya(body: RegisterIn):
+def registraciya(body: RegisterIn, request: Request):
+    klyuch_reg = f"register:{_ip(request)}"
+    if ratelimit.blokirovan(klyuch_reg, REGISTER_LIMIT, REGISTER_WINDOW_SECONDS):
+        raise HTTPException(status_code=429, detail="Slishkom mnogo popytok registracii. Poprobujte pozzhe.")
+    ratelimit.zapisat(klyuch_reg, REGISTER_WINDOW_SECONDS)
+
     pochta = (body.email or "").strip().lower()
     if not security.email_pohozh_na_pravdu(pochta):
         raise HTTPException(status_code=422, detail="Nekorrektnyj email")
-    if len(body.password or "") < 6:
-        raise HTTPException(status_code=422, detail="Parol dolzhen byt ne koroche 6 simvolov")
+    if not security.parol_dostatochno_nadezhnyj(body.password):
+        raise HTTPException(
+            status_code=422,
+            detail="Parol: ne menee 8 simvolov, dolzhny byt bukva i cifra",
+        )
     if db.get_user_by_email(pochta):
         raise HTTPException(status_code=409, detail="Email uzhe zaregistrirovan")
 
@@ -96,11 +121,24 @@ def registraciya(body: RegisterIn):
 
 
 @router.post("/login", response_model=TokenOut)
-def vhod(body: LoginIn):
+def vhod(body: LoginIn, request: Request):
     pochta = (body.email or "").strip().lower()
+    k_email = f"login_fail:email:{pochta}"
+    k_ip = f"login_fail:ip:{_ip(request)}"
+    if ratelimit.blokirovan(
+        k_email, LOGIN_MAX_FAILS, LOGIN_WINDOW_SECONDS
+    ) or ratelimit.blokirovan(k_ip, LOGIN_IP_MAX_FAILS, LOGIN_WINDOW_SECONDS):
+        raise HTTPException(
+            status_code=429,
+            detail="Slishkom mnogo neudachnyh popytok. Poprobujte pozzhe.",
+        )
+
     user = db.get_user_by_email(pochta)
     if not user or not security.proverit_parol(body.password, user["password_hash"]):
+        ratelimit.zapisat(k_email, LOGIN_WINDOW_SECONDS)
+        ratelimit.zapisat(k_ip, LOGIN_WINDOW_SECONDS)
         raise HTTPException(status_code=401, detail="Nevernyj email ili parol")
+    ratelimit.ochistit(k_email)
     return TokenOut(token=_novaya_sessiya(user["id"]), user=_user_out(user))
 
 
@@ -131,8 +169,10 @@ def obnovit_profil(body: ProfileUpdate, user: dict = Depends(current_user)):
 def smenit_parol(body: PasswordChangeIn, user: dict = Depends(current_user)):
     if not security.proverit_parol(body.old_password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Nevernyj tekuschij parol")
-    if len(body.new_password or "") < 6:
-        raise HTTPException(status_code=422, detail="Novyj parol dolzhen byt ne koroche 6 simvolov")
+    if not security.parol_dostatochno_nadezhnyj(body.new_password):
+        raise HTTPException(
+            status_code=422, detail="Novyj parol: ne menee 8 simvolov, dolzhny byt bukva i cifra"
+        )
     db.update_password(user["id"], security.hesh_parol(body.new_password))
     return {"ok": True}
 
@@ -155,6 +195,10 @@ def podtverdit_pochty(body: VerifyEmailIn):
 def pereotpravit_pismo(user: dict = Depends(current_user)):
     if user.get("email_verified"):
         return TokenIssuedOut(message="Email uzhe podtverzhden")
+    klyuch = f"resend:{user['id']}"
+    if ratelimit.blokirovan(klyuch, RESEND_LIMIT, RESEND_WINDOW_SECONDS):
+        raise HTTPException(status_code=429, detail="Slishkom chastye zaprosy. Poprobujte pozzhe.")
+    ratelimit.zapisat(klyuch, RESEND_WINDOW_SECONDS)
     token = _novyj_auth_token(user["id"], "verify_email")
     mailer.otpravit_pismo(
         user["email"],
@@ -167,6 +211,10 @@ def pereotpravit_pismo(user: dict = Depends(current_user)):
 @router.post("/forgot-password", response_model=TokenIssuedOut)
 def zabyl_parol(body: ForgotPasswordIn):
     pochta = (body.email or "").strip().lower()
+    klyuch = f"forgot:{pochta}"
+    if ratelimit.blokirovan(klyuch, FORGOT_LIMIT, FORGOT_WINDOW_SECONDS):
+        raise HTTPException(status_code=429, detail="Slishkom chastye zaprosy. Poprobujte pozzhe.")
+    ratelimit.zapisat(klyuch, FORGOT_WINDOW_SECONDS)
     user = db.get_user_by_email(pochta)
     if not user:
         return TokenIssuedOut(message="Esli email zaregistrirovan, pismo otpravleno")
@@ -191,8 +239,10 @@ def sbrosit_parol(body: ResetPasswordIn):
         raise HTTPException(status_code=409, detail="Token already used")
     if row["expires_at"] < db.sejchas_utc():
         raise HTTPException(status_code=410, detail="Token expired")
-    if len(body.new_password or "") < 6:
-        raise HTTPException(status_code=422, detail="Novyj parol dolzhen byt ne koroche 6 simvolov")
+    if not security.parol_dostatochno_nadezhnyj(body.new_password):
+        raise HTTPException(
+            status_code=422, detail="Novyj parol: ne menee 8 simvolov, dolzhny byt bukva i cifra"
+        )
     db.update_password(row["user_id"], security.hesh_parol(body.new_password))
     db.mark_auth_token_used(row["id"], db.sejchas_utc())
     db.delete_user_sessions(row["user_id"])

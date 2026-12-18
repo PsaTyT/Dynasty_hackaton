@@ -427,7 +427,7 @@ def test_profil_i_smena_parolya(client):
     # nevernyj staryj parol
     r2 = client.post(
         "/api/auth/change-password",
-        json={"old_password": "wrong", "new_password": "newsecret"},
+        json={"old_password": "wrong", "new_password": "newsecret1"},
         headers=_auth(u["token"]),
     )
     assert r2.status_code == 401
@@ -435,7 +435,7 @@ def test_profil_i_smena_parolya(client):
     # uspeshnaya smena
     r3 = client.post(
         "/api/auth/change-password",
-        json={"old_password": "secret123", "new_password": "newsecret"},
+        json={"old_password": "secret123", "new_password": "newsecret1"},
         headers=_auth(u["token"]),
     )
     assert r3.status_code == 200
@@ -443,7 +443,7 @@ def test_profil_i_smena_parolya(client):
     # vhod novym parolom rabotaet, starym — net
     assert (
         client.post(
-            "/api/auth/login", json={"email": "feat_profile@bank.ru", "password": "newsecret"}
+            "/api/auth/login", json={"email": "feat_profile@bank.ru", "password": "newsecret1"}
         ).status_code
         == 200
     )

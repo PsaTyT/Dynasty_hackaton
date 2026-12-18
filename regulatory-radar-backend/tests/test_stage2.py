@@ -141,7 +141,7 @@ def test_sbros_parolya(client):
     assert token
 
     r2 = client.post(
-        "/api/auth/reset-password", json={"token": token, "new_password": "newsecret"}
+        "/api/auth/reset-password", json={"token": token, "new_password": "newsecret1"}
     )
     assert r2.status_code == 200, r2.text
 
@@ -154,14 +154,14 @@ def test_sbros_parolya(client):
     )
     assert (
         client.post(
-            "/api/auth/login", json={"email": "s2_reset@bank.ru", "password": "newsecret"}
+            "/api/auth/login", json={"email": "s2_reset@bank.ru", "password": "newsecret1"}
         ).status_code
         == 200
     )
 
     # povtornoe ispolzovanie tokena
     r3 = client.post(
-        "/api/auth/reset-password", json={"token": token, "new_password": "another"}
+        "/api/auth/reset-password", json={"token": token, "new_password": "another1"}
     )
     assert r3.status_code == 409
 
