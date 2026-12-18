@@ -109,7 +109,7 @@ def test_skvoznoj_scenarij(client):
     assert (
         client.post(
             f"/api/orgs/{org_id}/members",
-            json={"email": "e2e_analyst@bank.ru", "role": "analyst"},
+            json={"email": "e2e_analyst@bank.ru", "role": "COMPLIANCE_MANAGER"},
             headers=h,
         ).status_code
         == 201
@@ -120,7 +120,7 @@ def test_skvoznoj_scenarij(client):
     assert (
         client.post(
             f"/api/orgs/{org_id}/members",
-            json={"email": "e2e_viewer@bank.ru", "role": "viewer"},
+            json={"email": "e2e_viewer@bank.ru", "role": "VIEWER"},
             headers=h,
         ).status_code
         == 201

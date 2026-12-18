@@ -68,7 +68,7 @@ def test_dolzhnost_i_profil(client, owner, org):
     # dobavim v organizaciyu i proverim, chto dolzhnost vidna v spiske uchastnikov
     r2 = client.post(
         f"/api/orgs/{org['id']}/members",
-        json={"email": "pe_position@bank.ru", "role": "analyst"},
+        json={"email": "pe_position@bank.ru", "role": "COMPLIANCE_MANAGER"},
         headers=_auth(owner["token"]),
     )
     assert r2.status_code == 201
@@ -195,7 +195,7 @@ def test_aktivnaya_org_sbrasyvaetsya_pri_udalenii(client, owner, org):
     assert (
         client.post(
             f"/api/orgs/{org['id']}/members",
-            json={"email": "pe_active_remove@bank.ru", "role": "manager"},
+            json={"email": "pe_active_remove@bank.ru", "role": "EMPLOYEE"},
             headers=_auth(owner["token"]),
         ).status_code
         == 201

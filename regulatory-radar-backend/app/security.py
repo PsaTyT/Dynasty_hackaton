@@ -6,17 +6,24 @@ import secrets
 # chislo iteracij pbkdf2 (chem bolshe — tem medlennee, no nadezhnee)
 ITERACII = 200_000
 
-# matrica prav: rol -> chto mozhno delat v organizacii
+# matrica prav: 5 rolej iz TZ
+# OWNER — vladelec organizacii, polnyj dostup
+# ORG_ADMIN — upravlyaet sotrudnikami, rolyami i korporativnymi dokumentami
+# COMPLIANCE_MANAGER — analiziruet normativnye izmeneniya i dokumenty
+# EMPLOYEE — zagruzhaet dokumenty i vypolnyaet naznachennye zadachi
+# VIEWER — prosmotr razreshennyh dokumentov i otchetov
 ROLE_PERMS = {
-    "admin": {
+    "OWNER": {
         "org.manage",
         "member.manage",
-        "audit.read",
+        "member.view",
         "invitation.manage",
+        "audit.read",
         "source.read",
         "source.manage",
         "document.upload",
         "document.read",
+        "document.read.all",
         "document.update",
         "document.delete",
         "document.acl",
@@ -26,11 +33,17 @@ ROLE_PERMS = {
         "task.manage",
         "report.read",
     },
-    "analyst": {
+    "ORG_ADMIN": {
+        "org.manage",
+        "member.manage",
+        "member.view",
+        "invitation.manage",
+        "audit.read",
         "source.read",
         "source.manage",
         "document.upload",
         "document.read",
+        "document.read.all",
         "document.update",
         "document.delete",
         "document.acl",
@@ -40,16 +53,32 @@ ROLE_PERMS = {
         "task.manage",
         "report.read",
     },
-    "manager": {
+    "COMPLIANCE_MANAGER": {
+        "member.view",
         "source.read",
+        "source.manage",
+        "document.upload",
         "document.read",
+        "document.read.all",
         "document.update",
+        "document.delete",
+        "requirement.read",
+        "requirement.manage",
+        "task.read",
+        "task.manage",
+        "report.read",
+    },
+    "EMPLOYEE": {
+        "source.read",
+        "document.upload",
+        "document.read",
+        "document.update_own",
         "requirement.read",
         "task.read",
         "task.update_own",
         "report.read",
     },
-    "viewer": {
+    "VIEWER": {
         "source.read",
         "document.read",
         "requirement.read",

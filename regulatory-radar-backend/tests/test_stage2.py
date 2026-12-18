@@ -237,7 +237,7 @@ def test_istochniki_lifecycle(client, owner, org):
     v = _reg(client, "s2_viewer_src@bank.ru", "Viewer")
     client.post(
         f"/api/orgs/{org['id']}/members",
-        json={"email": "s2_viewer_src@bank.ru", "role": "viewer"},
+        json={"email": "s2_viewer_src@bank.ru", "role": "VIEWER"},
         headers=_auth(owner["token"]),
     )
     body = {"name": "Тестовый источник", "url": "https://example.org/feed.xml", "category": "ПДн"}

@@ -292,7 +292,7 @@ class AuditOut(BaseModel):
 # ---------- priglasheniya ----------
 class InvitationIn(BaseModel):
     email: str
-    role: str = "viewer"
+    role: str = "VIEWER"
 
 
 class InvitationOut(BaseModel):

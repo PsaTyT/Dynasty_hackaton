@@ -41,10 +41,10 @@ def sozdat_organizaciyu(body: OrgIn, user: dict = Depends(current_user)):
         "created_at": db.sejchas_utc(),
     }
     db.create_org(org)
-    # sozdatel srazu stanovitsya adminom organizacii
-    db.add_membership(user["id"], org["id"], "admin")
+    # sozdatel srazu stanovitsya OWNER organizacii
+    db.add_membership(user["id"], org["id"], "OWNER")
     db.add_audit(org["id"], user["id"], "org.create", "organization", org["id"], {"name": org["name"]})
-    return _org_out(org, role="admin")
+    return _org_out(org, role="OWNER")
 
 
 @router.get("", response_model=list[OrgOut])
@@ -98,16 +98,20 @@ def zhurnal_dejstvij(
 def uchastniki(org_id: str, user: dict = Depends(current_user)):
     if not db.get_org(org_id):
         raise HTTPException(status_code=404, detail="Organizaciya ne najdena")
-    membership_or_403(org_id, user)
+    check_perm(user, org_id, "member.view")
     return [MemberOut(**r) for r in db.list_members(org_id)]
 
 
 @router.post("/{org_id}/members", response_model=MemberOut, status_code=201)
 def dobavit_uchastnika(org_id: str, body: MemberIn, user: dict = Depends(current_user)):
-    check_perm(user, org_id, "member.manage")
+    m = check_perm(user, org_id, "member.manage")
     if body.role not in ROLES:
         raise HTTPException(
             status_code=422, detail=f"Neizvestnaya rol: {body.role}. Dostupno: {', '.join(ROLES)}"
+        )
+    if m["role"] != "OWNER" and body.role in ("OWNER", "ORG_ADMIN"):
+        raise HTTPException(
+            status_code=403, detail="Naznachat OWNER ili ORG_ADMIN mozhet tolko vladelec"
         )
 
     pochta = (body.email or "").strip().lower()
@@ -148,7 +152,7 @@ def dobavit_uchastnika(org_id: str, body: MemberIn, user: dict = Depends(current
 
 @router.patch("/{org_id}/members/{user_id}", response_model=MemberOut)
 def smenit_rol(org_id: str, user_id: str, body: RoleIn, user: dict = Depends(current_user)):
-    check_perm(user, org_id, "member.manage")
+    m = check_perm(user, org_id, "member.manage")
     if body.role not in ROLES:
         raise HTTPException(
             status_code=422, detail=f"Neizvestnaya rol: {body.role}. Dostupno: {', '.join(ROLES)}"
@@ -158,9 +162,17 @@ def smenit_rol(org_id: str, user_id: str, body: RoleIn, user: dict = Depends(cur
     if not target:
         raise HTTPException(status_code=404, detail="Uchastnik ne najden")
 
-    # ne ostavim organizaciyu bez edinstvennogo admina
-    if target["role"] == "admin" and body.role != "admin" and db.count_admins(org_id) <= 1:
-        raise HTTPException(status_code=409, detail="Nelzya ubrat poslednego admina")
+    # ORG_ADMIN upravlyaet tolko obychnymi sotrudnikami: ne trogaet OWNER/ORG_ADMIN
+    if m["role"] != "OWNER" and (
+        target["role"] in ("OWNER", "ORG_ADMIN") or body.role in ("OWNER", "ORG_ADMIN")
+    ):
+        raise HTTPException(
+            status_code=403, detail="ORG_ADMIN ne mozhet menyat OWNER i ORG_ADMIN"
+        )
+
+    # ne ostavim organizaciyu bez edinstvennogo OWNER
+    if target["role"] == "OWNER" and body.role != "OWNER" and db.count_owners(org_id) <= 1:
+        raise HTTPException(status_code=409, detail="Nelzya ubrat poslednego OWNER")
 
     drug = db.get_user(user_id)
     db.update_member_role(user_id, org_id, body.role)
@@ -184,12 +196,14 @@ def smenit_rol(org_id: str, user_id: str, body: RoleIn, user: dict = Depends(cur
 
 @router.delete("/{org_id}/members/{user_id}")
 def udalit_uchastnika(org_id: str, user_id: str, user: dict = Depends(current_user)):
-    check_perm(user, org_id, "member.manage")
+    m = check_perm(user, org_id, "member.manage")
     target = db.get_membership(user_id, org_id)
     if not target:
         raise HTTPException(status_code=404, detail="Uchastnik ne najden")
-    if target["role"] == "admin" and db.count_admins(org_id) <= 1:
-        raise HTTPException(status_code=409, detail="Nelzya udalit poslednego admina")
+    if m["role"] != "OWNER" and target["role"] in ("OWNER", "ORG_ADMIN"):
+        raise HTTPException(status_code=403, detail="ORG_ADMIN ne mozhet udalyat OWNER i ORG_ADMIN")
+    if target["role"] == "OWNER" and db.count_owners(org_id) <= 1:
+        raise HTTPException(status_code=409, detail="Nelzya udalit poslednego OWNER")
 
     db.remove_member(user_id, org_id)
     db.add_notification(

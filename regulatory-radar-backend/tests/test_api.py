@@ -110,7 +110,7 @@ def test_login_ok(client):
 
 def test_organizaciya_sozdalas(client, org):
     assert org["name"] == "Bank Test"
-    assert org["role"] == "admin"
+    assert org["role"] == "OWNER"
 
 
 def test_moi_organizacii(client, admin, org):
@@ -238,7 +238,7 @@ def test_roli_razgranichenie(client, admin, org):
     v = _reg(client, "viewer@bank.ru", "Viewer")
     r = client.post(
         f"/api/orgs/{org['id']}/members",
-        json={"email": "viewer@bank.ru", "role": "viewer"},
+        json={"email": "viewer@bank.ru", "role": "VIEWER"},
         headers=_auth(admin["token"]),
     )
     assert r.status_code == 201, r.text
@@ -260,16 +260,16 @@ def test_smena_roli(client, admin, org):
     u = _reg(client, "analyst@bank.ru", "Analyst")
     client.post(
         f"/api/orgs/{org['id']}/members",
-        json={"email": "analyst@bank.ru", "role": "viewer"},
+        json={"email": "analyst@bank.ru", "role": "VIEWER"},
         headers=_auth(admin["token"]),
     )
     r = client.patch(
         f"/api/orgs/{org['id']}/members/{u['user']['id']}",
-        json={"role": "analyst"},
+        json={"role": "COMPLIANCE_MANAGER"},
         headers=_auth(admin["token"]),
     )
     assert r.status_code == 200
-    assert r.json()["role"] == "analyst"
+    assert r.json()["role"] == "COMPLIANCE_MANAGER"
 
     # teper analityk mozhet zagruzhat
     r2 = client.post(

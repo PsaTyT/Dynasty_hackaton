@@ -37,6 +37,7 @@ def seed():
         return
 
     owner = _make_user(OWNER_EMAIL, "Анна Директор", "Генеральный директор")
+    admin = _make_user("admin@regradar.demo", "Пётр Администратор", "Администратор")
     analyst = _make_user("analyst@regradar.demo", "Иван Аналитик", "Аналитик комплаенса")
     manager = _make_user("manager@regradar.demo", "Мария Менеджер", "Руководитель процесса")
     viewer = _make_user("viewer@regradar.demo", "Олег Наблюдатель", "Наблюдатель")
@@ -54,10 +55,11 @@ def seed():
     }
     db.create_org(org)
     for u, role in (
-        (owner, "admin"),
-        (analyst, "analyst"),
-        (manager, "manager"),
-        (viewer, "viewer"),
+        (owner, "OWNER"),
+        (admin, "ORG_ADMIN"),
+        (analyst, "COMPLIANCE_MANAGER"),
+        (manager, "EMPLOYEE"),
+        (viewer, "VIEWER"),
     ):
         db.add_membership(u["id"], org["id"], role)
     db.set_active_org(owner["id"], org["id"])
@@ -174,10 +176,11 @@ def seed():
     print("Демо-данные созданы.")
     print("Организация: Демо-Банк, id =", org["id"])
     print("Пароль у всех пользователей:", PASSWORD)
-    print("  owner@regradar.demo   — admin (Генеральный директор)")
-    print("  analyst@regradar.demo — analyst")
-    print("  manager@regradar.demo — manager")
-    print("  viewer@regradar.demo  — viewer")
+    print("  owner@regradar.demo   — OWNER")
+    print("  admin@regradar.demo   — ORG_ADMIN")
+    print("  analyst@regradar.demo — COMPLIANCE_MANAGER")
+    print("  manager@regradar.demo — EMPLOYEE")
+    print("  viewer@regradar.demo  — VIEWER")
 
 
 if __name__ == "__main__":

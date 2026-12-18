@@ -72,17 +72,17 @@ def _add_member(client, owner, org, email, role, name):
 
 @pytest.fixture(scope="module")
 def analyst(client, owner, org):
-    return _add_member(client, owner, org, "feat_analyst@bank.ru", "analyst", "Analyst")
+    return _add_member(client, owner, org, "feat_analyst@bank.ru", "COMPLIANCE_MANAGER", "Analyst")
 
 
 @pytest.fixture(scope="module")
 def manager(client, owner, org):
-    return _add_member(client, owner, org, "feat_manager@bank.ru", "manager", "Manager")
+    return _add_member(client, owner, org, "feat_manager@bank.ru", "EMPLOYEE", "Manager")
 
 
 @pytest.fixture(scope="module")
 def viewer(client, owner, org):
-    return _add_member(client, owner, org, "feat_viewer@bank.ru", "viewer", "Viewer")
+    return _add_member(client, owner, org, "feat_viewer@bank.ru", "VIEWER", "Viewer")
 
 
 def test_polya_organizacii_i_patch(client, owner, org, viewer):
@@ -324,7 +324,7 @@ def test_priglasheniya(client, owner, analyst, org):
     # analyst ne mozhet sozdavat priglashenie
     r0 = client.post(
         f"/api/orgs/{org['id']}/invitations",
-        json={"email": "feat_invited@bank.ru", "role": "manager"},
+        json={"email": "feat_invited@bank.ru", "role": "EMPLOYEE"},
         headers=_auth(analyst["token"]),
     )
     assert r0.status_code == 403
@@ -332,7 +332,7 @@ def test_priglasheniya(client, owner, analyst, org):
     # owner sozdaet priglashenie
     r = client.post(
         f"/api/orgs/{org['id']}/invitations",
-        json={"email": "feat_invited@bank.ru", "role": "manager"},
+        json={"email": "feat_invited@bank.ru", "role": "EMPLOYEE"},
         headers=_auth(owner["token"]),
     )
     assert r.status_code == 201, r.text
@@ -354,7 +354,7 @@ def test_priglasheniya(client, owner, analyst, org):
     # prinimaem
     r4 = client.post("/api/invitations/accept", json={"token": inv["token"]}, headers=_auth(invited["token"]))
     assert r4.status_code == 200, r4.text
-    assert r4.json()["role"] == "manager"
+    assert r4.json()["role"] == "EMPLOYEE"
     assert client.get(f"/api/orgs/{org['id']}", headers=_auth(invited["token"])).status_code == 200
 
     # povtornoe prinyatie
@@ -364,7 +364,7 @@ def test_priglasheniya(client, owner, analyst, org):
     # priglashenie na drugoy email
     r6 = client.post(
         f"/api/orgs/{org['id']}/invitations",
-        json={"email": "feat_invited2@bank.ru", "role": "viewer"},
+        json={"email": "feat_invited2@bank.ru", "role": "VIEWER"},
         headers=_auth(owner["token"]),
     )
     inv2 = r6.json()
@@ -375,7 +375,7 @@ def test_priglasheniya(client, owner, analyst, org):
     # otmena priglasheniya
     r8 = client.post(
         f"/api/orgs/{org['id']}/invitations",
-        json={"email": "feat_revoke@bank.ru", "role": "viewer"},
+        json={"email": "feat_revoke@bank.ru", "role": "VIEWER"},
         headers=_auth(owner["token"]),
     )
     inv3 = r8.json()

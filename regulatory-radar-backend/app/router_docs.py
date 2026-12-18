@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, Response
 
 from . import ai_client, checks, db, pdf_report, storage
 from .config import MIME_MAP, STATUSY, UPLOAD_DIR
-from .deps import check_perm, current_user, mozhet_chitat_dokument
+from .deps import check_doc_perm, check_perm, current_user, mozhet_chitat_dokument
 from .document_analysis import analyze_document
 from .schemas import (
     AccessLevelIn,
@@ -26,7 +26,7 @@ def _dokument_i_dostup(doc_id: str, user: dict, perm: str) -> dict:
         raise HTTPException(status_code=404, detail="Dokument ne najden")
     if not doc.get("org_id"):
         raise HTTPException(status_code=403, detail="Dokument ne privyazan k organizacii")
-    m = check_perm(user, doc["org_id"], perm)
+    m = check_doc_perm(user, doc, perm)
     if not mozhet_chitat_dokument(user, doc, m):
         raise HTTPException(status_code=403, detail="Net dostupa k etomu dokumentu")
     return doc

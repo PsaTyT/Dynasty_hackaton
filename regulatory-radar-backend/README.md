@@ -13,8 +13,8 @@ REST API для веб-приложения «Регуляторный рада�
 
 - регистрация и вход пользователя (пароли PBKDF2, сессионные токены в БД), профиль, смена пароля;
 - подтверждение email, сброс пароля, приглашения по одноразовому токену; письма через SMTP или `outbox.log`;
-- регистрация организации (создатель становится `admin`), поля компании, участники и роли;
-- система ролей и прав (RBAC): `admin`, `analyst`, `manager`, `viewer`;
+- регистрация организации (создатель становится `OWNER`), поля компании, участники и роли;
+- система ролей и прав (RBAC), 5 ролей из ТЗ: `OWNER`, `ORG_ADMIN`, `COMPLIANCE_MANAGER`, `EMPLOYEE`, `VIEWER`;
 - документы организации (PDF, DOC, DOCX): проверки формата/размера/читаемости, хранение, БД, статусы;
 - GigaChat-анализ документа и JSON-отчёт (`document_analysis.py`, `ai_client.py`);
 - мониторинг источников (RSS/Atom/JSON/HTML): CRUD, расписание, ручная проверка, дедупликация, backoff при ошибках;
@@ -102,10 +102,11 @@ regulatory-radar-backend/
 пароля, смена email с подтверждением, настройки уведомлений, активная организация,
 список сессий / logout-all / revoke-others (токены в `auth_tokens`).
 
-**`router_orgs.py`** — создание организации (создатель = `admin`), поля компании
+**`router_orgs.py`** — создание организации (создатель = `OWNER`), поля компании
 (`name`, `inn`, `country`, `industry`, `site`, `contact_email`), `PATCH` настроек,
 участники: добавить по email / сменить роль / удалить, журнал действий.
-Защита: нельзя убрать/удалить последнего `admin`.
+`ORG_ADMIN` управляет только обычными сотрудниками (не может назначать/менять/удалять
+`OWNER` и `ORG_ADMIN`). Защита: нельзя убрать/удалить последнего `OWNER`.
 
 **`router_docs.py`** — документы привязаны к организации. Загрузка проверяет формат
 (`.pdf`, `.doc`, `.docx`), размер (1 байт–15 МБ) и читаемость. Статус `pending`.
@@ -137,7 +138,7 @@ regulatory-radar-backend/
 
 **`router_sources.py` / `monitoring.py`** — источники мониторинга: CRUD, ручная
 проверка, парсинг RSS/Atom/JSON и HTML-ссылок (`<a href>`), дедупликация по `external_id`,
-уведомление admin/analyst о новых публикациях. При ошибках — экспоненциальный backoff
+уведомление OWNER / ORG_ADMIN / COMPLIANCE_MANAGER о новых публикациях. При ошибках — экспоненциальный backoff
 (`fail_count`, `interval * 2^fail_count`, не более недели). Планировщик (фоновый поток)
 проверяет активные источники по `interval_hours`; включается переменной
 `RADAR_MONITORING_SCHEDULER`.
@@ -229,8 +230,9 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 ```
 
 Создаёт организацию «Демо-Банк», пользователей (пароль `Demo12345`), требования, задачи,
-источник и демо-документ: `owner@regradar.demo` (admin), `analyst@regradar.demo`,
-`manager@regradar.demo`, `viewer@regradar.demo`. Повторный запуск безопасен.
+источник и демо-документ: `owner@regradar.demo` (OWNER), `admin@regradar.demo` (ORG_ADMIN),
+`analyst@regradar.demo` (COMPLIANCE_MANAGER), `manager@regradar.demo` (EMPLOYEE),
+`viewer@regradar.demo` (VIEWER). Повторный запуск безопасен.
 
 ## API
 
@@ -294,7 +296,9 @@ docker run -p 8000:8000 -v radar_data:/data regradar-backend
 | DELETE | `/api/documents/{id}/access/{user_id}` | document.acl | отозвать доступ |
 
 Для `restricted`-документа список `/api/documents` показывает его только автору,
-admin/analyst и явно допущенным сотрудникам.
+`OWNER` / `ORG_ADMIN` и явно допущенным сотрудникам. Корпоративные документы
+(`access_level = org`) видят `OWNER`, `ORG_ADMIN` и `COMPLIANCE_MANAGER`; `EMPLOYEE` —
+только свои и выданные, `VIEWER` — только выданные.
 
 ### Нормативные требования (мониторинг)
 
@@ -343,29 +347,41 @@ admin/analyst и явно допущенным сотрудникам.
 
 ## Роли и права
 
-| Право | admin | analyst | manager | viewer |
-| --- | --- | --- | --- | --- |
-| org.manage (настройки организации) | ✓ | — | — | — |
-| member.manage (участники) | ✓ | — | — | — |
-| invitation.manage | ✓ | — | — | — |
-| audit.read | ✓ | — | — | — |
-| source.read | ✓ | ✓ | ✓ | ✓ |
-| source.manage | ✓ | ✓ | — | — |
-| document.upload | ✓ | ✓ | — | — |
-| document.read | ✓ | ✓ | ✓ | ✓ |
-| document.update (статус, анализ) | ✓ | ✓ | ✓ | — |
-| document.delete | ✓ | ✓ | — | — |
-| document.acl (уровень доступа и выдача доступа) | ✓ | ✓ | — | — |
-| requirement.read | ✓ | ✓ | ✓ | ✓ |
-| requirement.manage | ✓ | ✓ | — | — |
-| task.manage | ✓ | ✓ | — | — |
-| task.read | ✓ | ✓ | ✓ | ✓ |
-| task.update_own | — | — | ✓ | — |
-| report.read | ✓ | ✓ | ✓ | ✓ |
+Пять ролей из ТЗ: `OWNER`, `ORG_ADMIN`, `COMPLIANCE_MANAGER`, `EMPLOYEE`, `VIEWER`.
+Создатель организации автоматически получает `OWNER`.
 
-Соответствие ролям из полного ТЗ: `admin` ≈ OWNER/ORG_ADMIN, `analyst` ≈
-COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерфейсе и API
-используются четыре роли).
+| Право | OWNER | ORG_ADMIN | COMPLIANCE_MANAGER | EMPLOYEE | VIEWER |
+| --- | --- | --- | --- | --- | --- |
+| org.manage (настройки организации) | ✓ | ✓ | — | — | — |
+| member.view (просмотр сотрудников) | ✓ | ✓ | ✓ | — | — |
+| member.manage (участники) | ✓ | ✓ ограниченно | — | — | — |
+| invitation.manage | ✓ | ✓ | — | — | — |
+| audit.read | ✓ | ✓ | — | — | — |
+| source.read | ✓ | ✓ | ✓ | ✓ | ✓ |
+| source.manage | ✓ | ✓ | ✓ | — | — |
+| document.upload | ✓ | ✓ | ✓ | ✓ | — |
+| document.read (базовый доступ) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| document.read.all (все корпоративные документы) | ✓ | ✓ | ✓ | — | — |
+| document.update (статус, анализ) | ✓ | ✓ | ✓ | — | — |
+| document.update_own | — | — | — | ✓ | — |
+| document.delete | ✓ | ✓ | ✓ | — | — |
+| document.acl (уровень доступа и выдача доступа) | ✓ | ✓ | — | — | — |
+| requirement.read | ✓ | ✓ | ✓ | ✓ | ✓ |
+| requirement.manage | ✓ | ✓ | ✓ | — | — |
+| task.read | ✓ | ✓ | ✓ | ✓ | ✓ |
+| task.manage | ✓ | ✓ | ✓ | — | — |
+| task.update_own | — | — | — | ✓ | — |
+| report.read | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+Ограничения и видимость:
+- `ORG_ADMIN` не может назначать/менять/удалять `OWNER` и `ORG_ADMIN` — только обычных сотрудников;
+  приглашать `OWNER`/`ORG_ADMIN` может только `OWNER`.
+- Последнего `OWNER` нельзя разжаловать или удалить.
+- Корпоративные документы (`access_level = org`) видят `OWNER`, `ORG_ADMIN`, `COMPLIANCE_MANAGER`;
+  `EMPLOYEE` — свои и выданные; `VIEWER` — только выданные через ACL.
+- `restricted` документы видят только автор, `OWNER`/`ORG_ADMIN` и явно допущенные.
+- `EMPLOYEE` может запускать анализ и менять статус только своих документов (`document.update_own`).
+- Отчёты фильтруются по тем же правилам доступа к документам.
 
 ## Статусы
 
@@ -385,11 +401,11 @@ COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерф
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-67 тестов, сеть не нужна. Используются временные пути через env
+73 теста, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
 Новые возможности проверяются в `tests/test_features.py`, `tests/test_stage2.py`,
 `tests/test_security.py`, `tests/test_acl.py`, `tests/test_reports_ext.py`,
-`tests/test_profile_ext.py`; сквозной сценарий — `tests/test_e2e.py`.
+`tests/test_profile_ext.py`, `tests/test_roles5.py`; сквозной сценарий — `tests/test_e2e.py`.
 
 ## Подключение GigaChat
 

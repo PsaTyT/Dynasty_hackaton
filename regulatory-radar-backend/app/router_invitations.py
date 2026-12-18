@@ -14,13 +14,17 @@ router = APIRouter(prefix="/api", tags=["invitations"])
 
 @router.post("/orgs/{org_id}/invitations", response_model=InvitationCreated, status_code=201)
 def sozdat_priglashenie(org_id: str, body: InvitationIn, user: dict = Depends(current_user)):
-    check_perm(user, org_id, "invitation.manage")
+    m = check_perm(user, org_id, "invitation.manage")
     org = db.get_org(org_id)
     if not org:
         raise HTTPException(status_code=404, detail="Organizaciya ne najdena")
     if body.role not in ROLES:
         raise HTTPException(
             status_code=422, detail=f"Neizvestnaya rol: {body.role}. Dostupno: {', '.join(ROLES)}"
+        )
+    if m["role"] != "OWNER" and body.role in ("OWNER", "ORG_ADMIN"):
+        raise HTTPException(
+            status_code=403, detail="Priglashat OWNER ili ORG_ADMIN mozhet tolko vladelec"
         )
     pochta = (body.email or "").strip().lower()
     if not security.email_pohozh_na_pravdu(pochta):

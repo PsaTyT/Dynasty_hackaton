@@ -76,12 +76,19 @@ def _add_member(client, owner, org, email, role, name):
 
 @pytest.fixture(scope="module")
 def viewer(client, owner, org):
-    return _add_member(client, owner, org, "acl_viewer@bank.ru", "viewer", "Viewer")
+    return _add_member(client, owner, org, "acl_viewer@bank.ru", "VIEWER", "Viewer")
 
 
 @pytest.fixture(scope="module")
 def manager(client, owner, org):
-    return _add_member(client, owner, org, "acl_manager@bank.ru", "manager", "Manager")
+    return _add_member(client, owner, org, "acl_manager@bank.ru", "EMPLOYEE", "Manager")
+
+
+@pytest.fixture(scope="module")
+def compliance(client, owner, org):
+    return _add_member(
+        client, owner, org, "acl_compliance@bank.ru", "COMPLIANCE_MANAGER", "Compliance"
+    )
 
 
 def _upload(client, owner, org):
@@ -94,13 +101,17 @@ def _upload(client, owner, org):
     return r.json()["document"]
 
 
-def test_acl_restricted_document(client, owner, org, viewer, manager):
+def test_acl_restricted_document(client, owner, org, viewer, manager, compliance):
     doc = _upload(client, owner, org)
     assert doc["access_level"] == "org"
     doc_id = doc["id"]
 
-    # po umolchaniyu viewer vidit
-    assert client.get(f"/api/documents/{doc_id}", headers=_auth(viewer["token"])).status_code == 200
+    # korporativnyj dokument (access_level=org): OWNER i COMPLIANCE vidyat,
+    # VIEWER i EMPLOYEE — tolko svoj/vydannyj (tak ih net)
+    assert client.get(f"/api/documents/{doc_id}", headers=_auth(owner["token"])).status_code == 200
+    assert client.get(f"/api/documents/{doc_id}", headers=_auth(compliance["token"])).status_code == 200
+    assert client.get(f"/api/documents/{doc_id}", headers=_auth(viewer["token"])).status_code == 403
+    assert client.get(f"/api/documents/{doc_id}", headers=_auth(manager["token"])).status_code == 403
 
     # viewer ne mozhet menyat uroven
     r = client.patch(
@@ -110,7 +121,7 @@ def test_acl_restricted_document(client, owner, org, viewer, manager):
     )
     assert r.status_code == 403
 
-    # owner (admin s document.acl) delaet dokument ogranichennym
+    # owner (OWNER s document.acl) delaet dokument ogranichennym
     r = client.patch(
         f"/api/documents/{doc_id}/access-level",
         json={"access_level": "restricted"},
@@ -119,7 +130,8 @@ def test_acl_restricted_document(client, owner, org, viewer, manager):
     assert r.status_code == 200
     assert r.json()["access_level"] == "restricted"
 
-    # viewer i manager bez vydannogo dostupa ne vidyat
+    # restricted: COMPLIANCE, VIEWER i EMPLOYEE bez vydannogo dostupa ne vidyat
+    assert client.get(f"/api/documents/{doc_id}", headers=_auth(compliance["token"])).status_code == 403
     assert client.get(f"/api/documents/{doc_id}", headers=_auth(viewer["token"])).status_code == 403
     assert client.get(f"/api/documents/{doc_id}", headers=_auth(manager["token"])).status_code == 403
 

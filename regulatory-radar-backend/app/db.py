@@ -107,6 +107,29 @@ def init_db():
     _migrate_users()
     _migrate_requirements()
     _migrate_sources()
+    _migrate_roles_to_5()
+
+
+def _migrate_roles_to_5():
+    """Staraya 4-rolnaya model -> 5 rolej iz TZ.
+
+    admin sozdatel -> OWNER, ostalnye admin -> ORG_ADMIN,
+    analyst -> COMPLIANCE_MANAGER, manager -> EMPLOYEE, viewer -> VIEWER.
+    Idempotentno: povtornyj zapusk nichego ne menyaet.
+    """
+    _zapros(
+        """
+        UPDATE memberships SET role = 'OWNER'
+        WHERE role = 'admin'
+          AND user_id = (
+              SELECT created_by FROM organizations WHERE organizations.id = memberships.org_id
+          )
+        """
+    )
+    _zapros("UPDATE memberships SET role = 'ORG_ADMIN' WHERE role = 'admin'")
+    _zapros("UPDATE memberships SET role = 'COMPLIANCE_MANAGER' WHERE role = 'analyst'")
+    _zapros("UPDATE memberships SET role = 'EMPLOYEE' WHERE role = 'manager'")
+    _zapros("UPDATE memberships SET role = 'VIEWER' WHERE role = 'viewer'")
 
 
 def _migrate_orgs():
@@ -476,9 +499,9 @@ def remove_member(user_id: str, org_id: str):
     )
 
 
-def count_admins(org_id: str) -> int:
+def count_owners(org_id: str) -> int:
     return _zapros(
-        "SELECT COUNT(*) FROM memberships WHERE org_id = ? AND role = 'admin'",
+        "SELECT COUNT(*) FROM memberships WHERE org_id = ? AND role = 'OWNER'",
         (org_id,),
         fetch="scalar",
     ) or 0

@@ -251,7 +251,7 @@ def check_source(source_id: str) -> dict:
 
 def _uvedomit_o_novyh(source: dict, count: int):
     for m in db.list_members(source["org_id"]):
-        if m.get("role") in ("admin", "analyst"):
+        if m.get("role") in ("OWNER", "ORG_ADMIN", "COMPLIANCE_MANAGER"):
             db.add_notification(
                 m["user_id"],
                 source["org_id"],

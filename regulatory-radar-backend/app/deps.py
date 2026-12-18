@@ -74,15 +74,31 @@ def require_perm(perm: str):
 
 
 def mozhet_chitat_dokument(user: dict, doc: dict, membership: dict | None = None) -> bool:
-    """Dlya restricted-dokumenta: avtor, upravlyayushchie ACL ili yavno dopuschennye."""
-    if doc.get("access_level") != "restricted":
-        return True
-    if doc.get("uploaded_by") == user["id"]:
-        return True
+    """Dostup k dokumentu po roli i ACL (matrica — v README)."""
     m = membership or db.get_membership(user["id"], doc["org_id"])
-    if "document.acl" in ROLE_PERMS.get((m or {}).get("role"), set()):
-        return True
-    return db.has_document_access(doc["id"], user["id"])
+    perms = ROLE_PERMS.get((m or {}).get("role"), set())
+    if doc.get("uploaded_by") == user["id"]:
+        return True  # avtor vidit svoj dokument
+    if db.has_document_access(doc["id"], user["id"]):
+        return True  # yavno vydannyj dostup
+    if doc.get("access_level") == "restricted":
+        return "document.acl" in perms  # OWNER / ORG_ADMIN upravlyayut dostupom
+    return "document.read.all" in perms  # korporativnye dokumenty
+
+
+def check_doc_perm(user: dict, doc: dict, perm: str) -> dict:
+    """Kak check_perm, no uchityvaet document.update_own dlya avtora dokumenta."""
+    m = membership_or_403(doc["org_id"], user)
+    perms = ROLE_PERMS.get(m["role"], set())
+    if perm in perms:
+        return m
+    if (
+        perm == "document.update"
+        and "document.update_own" in perms
+        and doc.get("uploaded_by") == user["id"]
+    ):
+        return m
+    raise HTTPException(status_code=403, detail=f"Nedostatochno prav: {perm}")
 
 
 def user_has_perm_anywhere(user: dict, perm: str) -> bool:

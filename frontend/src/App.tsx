@@ -82,13 +82,14 @@ type Member = {
   role: string;
 };
 
-const roles = ['admin', 'analyst', 'manager', 'viewer'];
+const roles = ['OWNER', 'ORG_ADMIN', 'COMPLIANCE_MANAGER', 'EMPLOYEE', 'VIEWER'];
 
 const roleNames: Record<string, string> = {
-  admin: 'Администратор',
-  analyst: 'Аналитик',
-  manager: 'Менеджер',
-  viewer: 'Наблюдатель',
+  OWNER: 'Владелец',
+  ORG_ADMIN: 'Администратор',
+  COMPLIANCE_MANAGER: 'Комплаенс-менеджер',
+  EMPLOYEE: 'Сотрудник',
+  VIEWER: 'Наблюдатель',
 };
 
 // Универсальная функция запросов к backend
@@ -169,14 +170,21 @@ function App() {
   const [inn, setInn] = useState('');
 
   const [memberEmail, setMemberEmail] = useState('');
-  const [memberRole, setMemberRole] = useState('viewer');
+  const [memberRole, setMemberRole] = useState('VIEWER');
 
   const [search, setSearch] = useState('');
 
-  const canManage = org?.role === 'admin';
-  const canUpload = ['admin', 'analyst'].includes(org?.role || '');
-  const canAnalyze = ['admin', 'analyst', 'manager'].includes(org?.role || '');
-  const canDelete = canUpload;
+  const currentRole = org?.role || '';
+  const canManage = ['OWNER', 'ORG_ADMIN'].includes(currentRole);
+  const canUpload = ['OWNER', 'ORG_ADMIN', 'COMPLIANCE_MANAGER', 'EMPLOYEE'].includes(currentRole);
+  const canAnalyze = ['OWNER', 'ORG_ADMIN', 'COMPLIANCE_MANAGER', 'EMPLOYEE'].includes(currentRole);
+  const canDelete = ['OWNER', 'ORG_ADMIN', 'COMPLIANCE_MANAGER'].includes(currentRole);
+  const canViewTeam = ['OWNER', 'ORG_ADMIN', 'COMPLIANCE_MANAGER'].includes(currentRole);
+  const assignableRoles =
+    currentRole === 'OWNER' ? roles : ['COMPLIANCE_MANAGER', 'EMPLOYEE', 'VIEWER'];
+  const canManageMember = (m: Member) =>
+    currentRole === 'OWNER' ||
+    (currentRole === 'ORG_ADMIN' && !['OWNER', 'ORG_ADMIN'].includes(m.role));
 
   // Выполнение запросов с обработкой ошибок
   const run = async (fn: () => Promise<void>) => {
@@ -223,19 +231,21 @@ function App() {
   useEffect(() => {
     if (token && org) {
       run(async () => {
-        const [d, m] = await Promise.all([
-          api(
-            `/api/documents?org_id=${encodeURIComponent(org.id)}`,
-            token
-          ),
-          api(`/api/orgs/${org.id}/members`, token),
-        ]);
-
+        const d = await api(
+          `/api/documents?org_id=${encodeURIComponent(org.id)}`,
+          token
+        );
         setDocs(d);
-        setMembers(m);
+
+        if (canViewTeam) {
+          const m = await api(`/api/orgs/${org.id}/members`, token);
+          setMembers(m);
+        } else {
+          setMembers([]);
+        }
       });
     }
-  }, [token, org?.id]);
+  }, [token, org?.id, org?.role]);
 
   // Автоматическое обновление статуса документов, для которых запущен AI-анализ
   const processingDocIds = docs
@@ -598,7 +608,7 @@ function App() {
     ['documents', 'Документы', '▤'],
     ['team', 'Команда', '♧'],
     ['profile', 'Профиль', '○'],
-  ];
+  ].filter(([id]) => id !== 'team' || canViewTeam);
 
   const filtered = docs.filter((d) =>
     d.original_name.toLowerCase().includes(search.toLowerCase())
@@ -913,7 +923,7 @@ function App() {
                   value={memberRole}
                   onChange={(e) => setMemberRole(e.target.value)}
                 >
-                  {roles.map((r) => (
+                  {assignableRoles.map((r) => (
                     <option value={r} key={r}>
                       {roleNames[r]}
                     </option>
@@ -944,7 +954,7 @@ function App() {
                     <small>{m.email}</small>
                   </div>
 
-                  {canManage ? (
+                  {canManage && canManageMember(m) ? (
                     <>
                       <select
                         value={m.role}
@@ -952,7 +962,7 @@ function App() {
                           changeRole(m, e.target.value)
                         }
                       >
-                        {roles.map((r) => (
+                        {assignableRoles.map((r) => (
                           <option value={r} key={r}>
                             {roleNames[r]}
                           </option>

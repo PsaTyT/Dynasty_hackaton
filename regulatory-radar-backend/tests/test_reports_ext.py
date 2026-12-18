@@ -70,7 +70,7 @@ def analyst(client, owner, org):
     u = _reg(client, "rep_analyst@bank.ru", "Analyst")
     r = client.post(
         f"/api/orgs/{org['id']}/members",
-        json={"email": "rep_analyst@bank.ru", "role": "analyst"},
+        json={"email": "rep_analyst@bank.ru", "role": "COMPLIANCE_MANAGER"},
         headers=_auth(owner["token"]),
     )
     assert r.status_code == 201, r.text
