@@ -112,5 +112,6 @@ def test_selected_result_projects_to_existing_checks_without_duplicate():
     view = visible_norm_checks(report)
     assert len(view.document_checks) == 1
     assert view.document_checks[0].title == "Пункт 3 статьи 367 ГК РФ"
+    assert view.document_checks[0].requirement_text == report.norm_reviews[0].requirement
     assert view.review_summary["needs_review"] == 1
     assert report.document_checks[0].rule_id == "guarantee_new_debtor"

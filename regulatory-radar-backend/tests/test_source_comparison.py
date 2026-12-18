@@ -1,7 +1,7 @@
 import json
 from datetime import date
 
-from app.schemas import DocumentFragment, LegalReference
+from app.schemas import DocumentCheck, DocumentFragment, LegalReference
 from app.source_comparison import compare_known_editions, compare_passages
 
 
@@ -25,7 +25,12 @@ def test_comparison_selects_concrete_paragraph_and_ignores_formatting():
         ("needs_review", 8), ("needs_review", 10),
     ]
     assert all(item.source_url == source_url for item in checks)
-    assert source in checks[0].explanation
+    assert checks[0].requirement_text == source
+    assert source not in checks[0].explanation
+
+    saved = checks[0].model_dump(exclude={"requirement_text"})
+    saved["explanation"] += f" В источнике: «{source}»."
+    assert DocumentCheck.model_validate(saved) == checks[0]
 
 
 def test_catalog_can_check_a_different_edition_without_program_changes(tmp_path, monkeypatch):

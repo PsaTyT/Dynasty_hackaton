@@ -181,8 +181,7 @@ def select_evidence(norm: Norm, fragments: list[DocumentFragment]) -> list[Docum
 def official_explanation(requirement: str) -> str:
     topic = official_rules.topic_for(requirement)
     return topic.action if topic else (
-        "Найден относящийся к норме фрагмент. Сверьте условия и исключения по официальному источнику. "
-        "Текст нормы: " + requirement
+        "Найден относящийся к норме фрагмент. Сверьте условия и исключения по официальному источнику."
     )
 
 
@@ -264,15 +263,11 @@ def visible_norm_checks(report: DocumentReport) -> DocumentReport:
         if result.status not in statuses:
             continue
         url = links.get((result.edition_id, result.norm_id), result.source_url)
-        explanation = result.explanation
-        if result.edition_id and result.requirement and result.requirement not in explanation:
-            words = result.requirement.split()
-            if len(words) > 22:
-                words = words[:22] + ["…"]
-            explanation += " Фрагмент нормы — «" + " ".join(words) + "»."
+        explanation = result.explanation.removesuffix(" Текст нормы: " + result.requirement)
         checks.append(DocumentCheck(
             category="terms", status=statuses[result.status], title=result.reference,
             explanation=explanation, source_url=url, evidence=result.evidence,
+            requirement_text=result.requirement,
             impact=_official_impact(result),
         ))
     totals = {status: sum(check.status == status for check in checks)

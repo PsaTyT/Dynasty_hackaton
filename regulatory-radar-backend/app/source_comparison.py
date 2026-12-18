@@ -130,13 +130,17 @@ def compare_passages(
                 continue
             seen.add(finding_key)
             expected_excerpt = " ".join(passage.split())
+            explanation = "Сверьте этот фрагмент и редакцию документа."
+            if not source_url:
+                explanation += f" В источнике: «{expected_excerpt}»."
             checks.append(DocumentCheck(
                 category="reference",
                 status="needs_review",
                 title="Формулировка отличается от источника",
-                explanation=f"Сверьте этот фрагмент и редакцию документа. В источнике: «{expected_excerpt}».",
+                explanation=explanation,
                 evidence=[fragment],
                 source_url=source_url,
+                requirement_text=expected_excerpt if source_url else None,
             ))
             if len(checks) >= _MAX_FINDINGS:
                 return checks

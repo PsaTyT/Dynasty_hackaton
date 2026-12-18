@@ -2,7 +2,7 @@
 from datetime import date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ---------- auth ----------
@@ -150,9 +150,19 @@ class DocumentCheck(BaseModel):
     explanation: str
     evidence: list[DocumentFragment]
     source_url: str | None = None
+    requirement_text: str | None = None
     impact: OrganizationalImpact | None = None
     reference_document_id: str | None = None
     rule_id: str | None = None
+
+    @model_validator(mode="after")
+    def separate_saved_source_quote(self) -> "DocumentCheck":
+        if self.category == "reference" and self.source_url and not self.requirement_text:
+            explanation, marker, quote = self.explanation.partition(" В источнике: «")
+            if marker and quote.endswith("»."):
+                self.explanation = explanation
+                self.requirement_text = quote.removesuffix("».")
+        return self
 
 
 class DateMention(BaseModel):

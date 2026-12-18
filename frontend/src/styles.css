@@ -27,6 +27,28 @@
 .fragment-quotes blockquote { margin: 0; line-height: 1.5; }
 .fragment-quotes figcaption { margin-top: 6px; font-size: 12px; }
 .finding-impact p:last-child { margin-bottom: 0; }
+.requirement-text { margin: 12px 0; }
+.requirement-text > summary {
+  width: fit-content;
+  padding: 8px 12px;
+  border: 1px solid #c8d6df;
+  border-radius: 8px;
+  background: #edf3f5;
+  color: #24445d;
+  font-weight: 700;
+  cursor: pointer;
+}
+.requirement-text > summary:hover { background: #dce9ee; }
+.requirement-text > summary:focus-visible { outline: 2px solid #315d7b; outline-offset: 3px; }
+.requirement-text > blockquote {
+  margin: 8px 0 0;
+  padding: 10px 14px;
+  border-left: 3px solid #7892a5;
+  background: #f1f5f7;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .report-matches { margin-top: 14px; }
 .report-matches summary {
   display: flex;

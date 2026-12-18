@@ -61,6 +61,7 @@ type DocumentCheck = {
   evidence: Fragment[];
   impact?: Impact | null;
   source_url?: string | null;
+  requirement_text?: string | null;
 };
 
 type DocumentReport = {
@@ -1180,6 +1181,16 @@ function ImpactDetails({ impact }: { impact?: Impact | null }) {
   );
 }
 
+function RequirementText({ text }: { text?: string | null }) {
+  if (!text?.trim()) return null;
+  return (
+    <details className="requirement-text">
+      <summary>Текст нормы</summary>
+      <blockquote>{text}</blockquote>
+    </details>
+  );
+}
+
 function downloadAnalysis(report: DocumentReport) {
   const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -1198,6 +1209,7 @@ function DocumentCheckCard({ check, statusLabel }: { check: DocumentCheck; statu
         <span className={`status ${check.status}`}>{statusLabel}</span>
       </div>
       <p>{check.explanation}</p>
+      <RequirementText text={check.requirement_text} />
       <FragmentQuotes
         fragments={check.evidence || []}
         title={check.status === 'match' ? 'Фрагменты для сверки' : 'Фрагменты для проверки'}
@@ -1280,6 +1292,7 @@ function ReportModal({
               </div>
               <p><b>Источник:</b> {item.reference}</p>
               <p>{item.explanation}</p>
+              <RequirementText text={item.requirement_text} />
               <FragmentQuotes
                 fragments={item.matches || []}
                 title={item.status === 'must_change' ? 'Фрагменты для изменения' : item.status === 'needs_review' ? 'Фрагменты для проверки' : 'Фрагменты, на которых основан вывод'}
