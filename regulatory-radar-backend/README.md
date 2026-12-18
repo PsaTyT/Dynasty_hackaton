@@ -17,18 +17,20 @@ REST API для веб-приложения «Регуляторный рада�
 - система ролей и прав (RBAC): `admin`, `analyst`, `manager`, `viewer`;
 - документы организации (PDF, DOC, DOCX): проверки формата/размера/читаемости, хранение, БД, статусы;
 - GigaChat-анализ документа и JSON-отчёт (`document_analysis.py`, `ai_client.py`);
-- мониторинг источников (RSS/Atom/JSON): CRUD, расписание, ручная проверка, дедупликация;
+- мониторинг источников (RSS/Atom/JSON/HTML): CRUD, расписание, ручная проверка, дедупликация, backoff при ошибках;
 - нормативные требования (мониторинг): CRUD, фильтры и поиск;
 - задачи (план действий): ответственный, срок, приоритет, статусы;
-- сводные отчёты по организации (JSON и PDF);
+- отчёты по организации: сводка, документы, риски, распределение задач, требования за период (JSON и PDF);
+- ACL документов: `org` / `restricted`, выдача доступа выбранным сотрудникам;
+- профиль: имя, должность, смена email с подтверждением, настройки уведомлений, активная организация;
 - уведомления (включая готовность анализа и новые публикации) и журнал аудита;
+- безопасность: лимиты попыток входа, парольная политика, security-заголовки, CORS-whitelist, управление сессиями;
 - CORS и REST/JSON — рассчитано на отдельный веб-фронт.
 
 ## Чего НЕТ в бэкенде (зона ИИ и фронта)
 
 - HTML/JS-интерфейс — фронтенд;
 - семантический анализ/RAG и классификация публикаций — зона ИИ;
-- парсинг HTML-страниц источников (поддерживаются RSS/Atom/JSON);
 - OCR сканированных PDF — следующий этап.
 
 ## Структура репозитория
@@ -40,7 +42,8 @@ regulatory-radar-backend/
 │   ├── config.py        # настройки: пути, лимиты, TTL, статусы, env (в т.ч. AI_*)
 │   ├── db.py            # SQLite: users, organizations, memberships, sessions, documents,
 │   │                    #        requirements, tasks, audit_log, invitations, notifications
-│   ├── security.py      # PBKDF2-пароли, токены, матрица прав ROLE_PERMS
+│   ├── security.py      # PBKDF2-пароли, токены, матрица прав ROLE_PERMS, парольная политика
+│   ├── ratelimit.py     # лимиты попыток (счётчики в памяти процесса)
 │   ├── deps.py          # current_user, check_perm, права на уровне организации/любой орг.
 │   ├── schemas.py       # Pydantic-модели запросов/ответов (OpenAPI)
 │   ├── router_auth.py   # /api/auth: register, login, logout, me, профиль, смена пароля
@@ -61,32 +64,43 @@ regulatory-radar-backend/
 │   ├── document_analysis.py  # обработка документа и сборка отчёта
 │   ├── document_facts.py     # сверка дат и реквизитов
 │   └── legacy_word.py        # чтение текста Word 97–2003
-├── tests/               # офлайн-тесты: test_api.py, test_features.py, ...
+├── tests/               # офлайн-тесты: test_api, test_features, test_security, test_acl,
+│                        #   test_reports_ext, test_profile_ext, test_e2e и др.
 ├── scripts/make_samples.py  # генерация демо-файлов PDF/DOCX
+├── scripts/seed_demo.py     # демо-данные: организация, пользователи, требования, задачи
 ├── sample_data/         # демо-документы для ручной проверки
 ├── conftest.py          # чтобы pytest видел пакет app
 ├── requirements.txt     # зависимости
-├── .env.example         # шаблон переменных окружения (ключ AI)
+├── .env.example         # шаблон переменных окружения
+├── Dockerfile           # образ backend
+├── .dockerignore
 ├── .gitignore
 └── run.py               # запуск сервера
 ```
 
 `uploads/` и `radar.db` создаются автоматически при первом запуске и в git не попадают.
+В корне репозитория лежат `docker-compose.yml` и CI-workflow `.github/workflows/backend-tests.yml`.
 
 ## Как устроен код
 
 **`security.py`** — пароли и права.
 - `hesh_parol` / `proverit_parol` — PBKDF2-SHA256 (200 000 итераций, соль).
 - `novyj_token` / `hesh_token` — токен сессии (32 байта URL-safe), в БД только SHA-256.
+- `parol_dostatochno_nadezhnyj` — пароль от 8 символов, обязательно буква и цифра.
 - `ROLE_PERMS` — матрица: роль → набор прав.
+
+**`ratelimit.py`** — счётчики попыток в памяти процесса: блокировка входа после 5 неудач
+по email (и отдельный лимит по IP), ограничения на регистрацию, сброс и переотправку писем.
 
 **`deps.py`** — доступ.
 - `current_user` — токен из `Authorization: Bearer ...` (или cookie), проверка срока сессии.
 - `check_perm(user, org_id, perm)` — членство в организации + право роли, иначе `403`.
 - `require_perm_anywhere` — право хотя бы в одной организации (для глобальных требований).
 
-**`router_auth.py`** — регистрация, вход, выход, `/me`, `PATCH /me` (имя), смена пароля;
-подтверждение email, переотправка письма, сброс пароля (токены в `auth_tokens`).
+**`router_auth.py`** — регистрация, вход, выход, `/me`, `PATCH /me` (имя, должность),
+смена пароля (отзывает другие сессии), подтверждение email, переотправка письма, сброс
+пароля, смена email с подтверждением, настройки уведомлений, активная организация,
+список сессий / logout-all / revoke-others (токены в `auth_tokens`).
 
 **`router_orgs.py`** — создание организации (создатель = `admin`), поля компании
 (`name`, `inn`, `country`, `industry`, `site`, `contact_email`), `PATCH` настроек,
@@ -97,6 +111,8 @@ regulatory-radar-backend/
 (`.pdf`, `.doc`, `.docx`), размер (1 байт–15 МБ) и читаемость. Статус `pending`.
 Анализ запускается через `?analyze=true` или `POST /{id}/analysis` и выполняется
 фоновым обработчиком; результат — JSON-отчёт. Доступ и действия — по роли.
+Для документа можно включить `access_level = restricted` — тогда его видят только автор,
+администраторы/аналитики (`document.acl`) и явно допущенные сотрудники.
 
 **`router_requirements.py`** — каталог нормативных требований (глобальный). Создание/
 правка/удаление — при праве `requirement.manage` хотя бы в одной организации.
@@ -107,7 +123,9 @@ regulatory-radar-backend/
 может менять статус своей задачи (`task.update_own`).
 
 **`router_reports.py`** — сводка по организации: документы, результаты анализа,
-требования, задачи, число участников.
+требования, задачи, число участников. Дополнительно: отчёт по документам, список рисков
+(находки `must_change` / `needs_review` / `insufficient_data`), распределение задач по
+исполнителям, требования за период; PDF сводки и PDF по отчёту анализа документа.
 
 **`router_invitations.py`** — приглашение по email с одноразовым токеном и сроком
 (по умолчанию 7 дней). Принятие — только пользователем с тем же email; создаётся
@@ -118,23 +136,26 @@ regulatory-radar-backend/
 анализа документа, новые публикации из источников; отметка «прочитано».
 
 **`router_sources.py` / `monitoring.py`** — источники мониторинга: CRUD, ручная
-проверка, парсинг RSS/Atom/JSON, дедупликация по `external_id`, уведомление
-admin/analyst о новых публикациях. Планировщик (фоновый поток) проверяет активные
-источники по `interval_hours`; включается переменной `RADAR_MONITORING_SCHEDULER`.
+проверка, парсинг RSS/Atom/JSON и HTML-ссылок (`<a href>`), дедупликация по `external_id`,
+уведомление admin/analyst о новых публикациях. При ошибках — экспоненциальный backoff
+(`fail_count`, `interval * 2^fail_count`, не более недели). Планировщик (фоновый поток)
+проверяет активные источники по `interval_hours`; включается переменной
+`RADAR_MONITORING_SCHEDULER`.
 
 **`mailer.py`** — отправка писем через SMTP (переменные `SMTP_*`); если SMTP не задан,
 письма пишутся в `outbox.log`. Используется для приглашений, подтверждения email и
 сброса пароля.
 
-**`pdf_report.py`** — генерация сводного отчёта в PDF (reportlab, встроенный шрифт с
-кириллицей).
+**`pdf_report.py`** — генерация PDF: сводный отчёт организации и отчёт анализа документа
+(reportlab, шрифт с кириллицей).
 
 **`db.py`** — SQLite, миграции на лету: колонки `documents` (`org_id`, `uploaded_by`,
-`analysis_requested`, `analysis_report`), `organizations` (`country`, `industry`,
-`site`, `contact_email`), `users` (`email_verified`), `requirements` (`source_id`,
-`external_id`). Таблицы: `users`, `organizations`, `memberships`, `sessions`,
+`analysis_requested`, `analysis_report`, `access_level`), `organizations` (`country`,
+`industry`, `site`, `contact_email`), `users` (`email_verified`, `position`,
+`notification_settings`, `active_org_id`), `requirements` (`source_id`, `external_id`),
+`sources` (`fail_count`). Таблицы: `users`, `organizations`, `memberships`, `sessions`,
 `documents`, `requirements`, `tasks`, `audit_log`, `invitations`, `notifications`,
-`sources`, `auth_tokens`.
+`sources`, `auth_tokens`, `document_access`.
 
 **`checks.py` / `storage.py`** — проверки файла и хранение в `uploads/{id}.{ext}`.
 
@@ -163,10 +184,53 @@ py -3.14 -m venv .venv
 - API: <http://127.0.0.1:8000>
 - Swagger (ручная проверка): <http://127.0.0.1:8000/docs>
 - Health: `GET /health`
-- Сервер слушает `0.0.0.0:8000` — фронт может ходить с любого origin (CORS открыт).
+- Сервер слушает `0.0.0.0:8000`.
+- CORS: по умолчанию `*` (разработка); для продакшена задайте `RADAR_CORS_ORIGINS`.
 
 Для фронтенда: базовый URL `http://127.0.0.1:8000`, авторизация через заголовок
 `Authorization: Bearer <token>`.
+
+## Безопасность
+
+- Пароли: PBKDF2-SHA256 (200 000 итераций, соль); политика — от 8 символов, буква и цифра.
+- Сессии: случайные токены, в БД только SHA-256, TTL; смена пароля отзывает остальные сессии;
+  есть список сессий, `logout-all`, отзыв других сессий.
+- Брутфорс: после 5 неудачных входов по email — блокировка на 15 минут; лимиты на регистрацию,
+  сброс и переотправку писем (счётчики в памяти процесса).
+- RBAC + проверка членства; ACL документов (`restricted` + выдача доступа).
+- SQL: параметризованные запросы и белые списки полей.
+- Security-заголовки (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+  `Permissions-Policy`, `Cross-Origin-Opener-Policy`), `Cache-Control: no-store` для `/api`.
+- CORS-whitelist через `RADAR_CORS_ORIGINS`.
+- Для продакшена: HTTPS за reverse-proxy, строгий CORS, SMTP и внешний rate limiter (Redis).
+
+## Docker
+
+Из корня репозитория:
+
+```powershell
+docker compose up --build
+```
+
+Или вручную:
+
+```powershell
+cd regulatory-radar-backend
+docker build -t regradar-backend .
+docker run -p 8000:8000 -v radar_data:/data regradar-backend
+```
+
+БД и uploads живут в `/data` (volume). CI для тестов: `.github/workflows/backend-tests.yml`.
+
+## Демо-данные (seed)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\seed_demo.py
+```
+
+Создаёт организацию «Демо-Банк», пользователей (пароль `Demo12345`), требования, задачи,
+источник и демо-документ: `owner@regradar.demo` (admin), `analyst@regradar.demo`,
+`manager@regradar.demo`, `viewer@regradar.demo`. Повторный запуск безопасен.
 
 ## API
 
@@ -178,12 +242,19 @@ py -3.14 -m venv .venv
 | POST | `/api/auth/login` | вход: `{email, password}` → `{token, user}` |
 | POST | `/api/auth/logout` | выход (удаляет сессию) |
 | GET | `/api/auth/me` | текущий пользователь + его организации |
-| PATCH | `/api/auth/me` | изменить имя: `{display_name}` |
-| POST | `/api/auth/change-password` | смена пароля: `{old_password, new_password}` |
+| PATCH | `/api/auth/me` | изменить имя/должность: `{display_name?, position?}` |
+| POST | `/api/auth/change-password` | смена пароля: `{old_password, new_password}` (отзывает другие сессии) |
 | POST | `/api/auth/verify-email` | подтвердить email: `{token}` |
 | POST | `/api/auth/resend-verification` | переотправить подтверждение |
 | POST | `/api/auth/forgot-password` | запросить сброс пароля: `{email}` |
 | POST | `/api/auth/reset-password` | сбросить пароль: `{token, new_password}` |
+| GET | `/api/auth/sessions` | мои активные сессии (`is_current`) |
+| POST | `/api/auth/logout-all` | выйти из всех сессий |
+| POST | `/api/auth/sessions/revoke-others` | отозвать все, кроме текущей |
+| POST | `/api/auth/change-email` | сменить email: `{new_email, password}` |
+| GET | `/api/auth/notification-settings` | настройки уведомлений |
+| PATCH | `/api/auth/notification-settings` | изменить: `{tasks?, analysis?, monitoring?, membership?}` |
+| PATCH | `/api/auth/active-org` | выбрать активную организацию: `{org_id}` |
 
 ### Организации, участники, приглашения, аудит
 
@@ -213,9 +284,17 @@ py -3.14 -m venv .venv
 | GET | `/api/documents/{id}` | document.read | карточка документа |
 | POST | `/api/documents/{id}/analysis` | document.update | запустить/повторить GigaChat-анализ |
 | GET | `/api/documents/{id}/report` | document.read | JSON-отчёт после анализа |
+| GET | `/api/documents/{id}/report.pdf` | document.read | PDF по отчёту анализа документа |
 | GET | `/api/documents/{id}/download` | document.read | скачать исходный файл |
 | PATCH | `/api/documents/{id}/status` | document.update | сменить статус (если анализ не запущен) |
 | DELETE | `/api/documents/{id}` | document.delete | удалить документ |
+| PATCH | `/api/documents/{id}/access-level` | document.acl | `{access_level: "org" \| "restricted"}` |
+| GET | `/api/documents/{id}/access` | document.acl | список допущенных сотрудников |
+| POST | `/api/documents/{id}/access` | document.acl | выдать доступ: `{user_id}` |
+| DELETE | `/api/documents/{id}/access/{user_id}` | document.acl | отозвать доступ |
+
+Для `restricted`-документа список `/api/documents` показывает его только автору,
+admin/analyst и явно допущенным сотрудникам.
 
 ### Нормативные требования (мониторинг)
 
@@ -254,6 +333,10 @@ py -3.14 -m venv .venv
 | --- | --- | --- | --- |
 | GET | `/api/reports/summary?org_id=` | report.read | сводка по организации (JSON) |
 | GET | `/api/reports/summary.pdf?org_id=` | report.read | сводка по организации (PDF-файл) |
+| GET | `/api/reports/documents?org_id=` | report.read | документы: findings_total, by_status |
+| GET | `/api/reports/risks?org_id=` | report.read | документы с потенциальными пробелами |
+| GET | `/api/reports/tasks?org_id=` | report.read | распределение задач по исполнителям |
+| GET | `/api/reports/requirements?org_id=&published_from=&published_to=` | report.read | требования за период |
 | GET | `/api/notifications` | — | мои уведомления (`unread_only`) |
 | PATCH | `/api/notifications/{id}/read` | — | отметить прочитанным |
 | POST | `/api/notifications/read-all` | — | прочитать все |
@@ -272,6 +355,7 @@ py -3.14 -m venv .venv
 | document.read | ✓ | ✓ | ✓ | ✓ |
 | document.update (статус, анализ) | ✓ | ✓ | ✓ | — |
 | document.delete | ✓ | ✓ | — | — |
+| document.acl (уровень доступа и выдача доступа) | ✓ | ✓ | — | — |
 | requirement.read | ✓ | ✓ | ✓ | ✓ |
 | requirement.manage | ✓ | ✓ | — | — |
 | task.manage | ✓ | ✓ | — | — |
@@ -301,9 +385,11 @@ COMPLIANCE_MANAGER, `manager` ≈ EMPLOYEE, `viewer` ≈ VIEWER (в интерф
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-49 тестов, сеть не нужна. Используются временные пути через env
+66 тестов, сеть не нужна. Используются временные пути через env
 (`RADAR_DB`, `RADAR_UPLOADS`, `RADAR_MAX_MB`). Ответы GigaChat подменяются в тестах.
-Новые возможности проверяются в `tests/test_features.py` и `tests/test_stage2.py`.
+Новые возможности проверяются в `tests/test_features.py`, `tests/test_stage2.py`,
+`tests/test_security.py`, `tests/test_acl.py`, `tests/test_reports_ext.py`,
+`tests/test_profile_ext.py`; сквозной сценарий — `tests/test_e2e.py`.
 
 ## Подключение GigaChat
 
@@ -339,12 +425,12 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 - БД — SQLite (для продакшена — PostgreSQL).
 - Фоновая обработка и планировщик рассчитаны на один процесс бэкенда.
 - Если SMTP не настроен, письма пишутся в `outbox.log`, а токены возвращаются в ответе (dev-режим).
-- Мониторинг источников поддерживает RSS/Atom/JSON; HTML-страницы не парсятся.
+- HTML-источники: извлекаются ссылки `<a href>` (без сложного скрейпинга).
+- Лимиты попыток — в памяти процесса: при нескольких воркерах/рестарте сбрасываются (для продакшена — Redis).
 
 ## Задел на будущее
 
 - эмбеддинги/RAG для поиска по внутренним документам и классификация публикаций;
-- парсинг HTML-страниц источников и дополнительные форматы лент;
 - OCR сканированных PDF;
 - PostgreSQL, S3/MinIO, очередь задач;
-- расширенные права по документам, настройки уведомлений и версии отчётов.
+- полноценный HTML-скрейпинг, 5-ролевая матрица из ТЗ, версии отчётов.
