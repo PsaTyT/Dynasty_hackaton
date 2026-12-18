@@ -31,6 +31,10 @@ _SHARED_CONSTRUCTION = re.compile(r"долев\w+\s+(?:строительств|
 _DIGITAL = re.compile(r"цифров\w+\s+(?:валют|актив|прав|уч[её]т|депозитари)|адресу-идентификатору", re.I)
 _INSURANCE = re.compile(r"\bстраховщик\s+(?:обязан|предоставляет|указывает)\b", re.I)
 _INSURANCE_DOC = re.compile(r"\bдоговор\w*\s+(?:добровольн\w+\s+)?страхован|\bстраховщик\b|\bстрахова\w+\s+преми", re.I)
+_INSURANCE_TITLE = re.compile(
+    r"\bфинансов\w+\s+устойчивост\w+.{0,75}\bстраховщик\w*|"
+    r"\bтребовани\w+\s+к\s+страхов(?:ым|ой)\s+организаци\w*", re.I,
+)
 _REGION = re.compile(r"\b(?:Республик\w*\s+([А-ЯЁ][а-яё-]+)|([А-ЯЁ][а-яё-]+)\s+(?:област\w+|кра\w+)|г\.\s*([А-ЯЁ][а-яё-]+))")
 _SCOPE = re.compile(r"^(?:особенности|правила|меры|положения),\s+установлен[а-я]+\s+пунктом\s+(\d+(?:\.\d+)*)\s+настоящ", re.I)
 _NONBANK = re.compile(r"некредитн[а-я]+\s+финансов[а-я]+\s+организац", re.I)
@@ -137,7 +141,8 @@ def extract_passages(
         sections = list(re.finditer(r"(?i)\b(статья)\s+(\d+)\s+(?=[А-ЯЁ])", body))
     title_code = _CODE.search(publication["title"])
     target = title_code[1][:4].casefold() if title_code else None
-    audience = ""
+    act_audience = "insurance" if _INSURANCE_TITLE.search(publication["title"]) else ""
+    audience = act_audience
     is_amendment = bool(re.search(r'(?:^|[«“"])\s*о внесении изменен', publication["title"], re.I))
     passages = {}
     article = None
@@ -151,7 +156,9 @@ def extract_passages(
         new_target = _target_number(content)
         if new_target:
             target = new_target
-            if _NONBANK.search(content):
+            if act_audience:
+                audience = act_audience
+            elif _NONBANK.search(content):
                 audience = "nonbank"
             else:
                 audience = "bank" if re.search(r"\bкредитн[а-я]+\s+организац", content, re.I) else ""
@@ -192,7 +199,7 @@ def extract_passages(
                 identity = (f"{publication['id']}/{article}/{part}" if distinguish_articles and article
                             else f"{number or publication['id']}/{label}")
                 passages[identity] = Passage(identity, _reference(label, number, article, part), content,
-                                             article=article, part=part)
+                                             audience=act_audience, article=article, part=part)
     ranked = sorted(passages.values(), key=lambda passage: topic_for(passage.text) is None)
     return ranked[:50]
 
@@ -256,6 +263,10 @@ def matching_fragments(requirement: str, fragments: list[DocumentFragment], audi
             return []
     topic = topic_for(positive_scope)
     bank_document = is_bank_account(fragments)
+    if audience == "insurance" and (bank_document or not any(
+        _INSURANCE_DOC.search(fragment.text) for fragment in fragments
+    )):
+        return []
     digital_banking = bool(_DIGITAL.search(header) and _BANK.search(header) and _DIGITAL.search(positive_scope))
     if audience == "bank" and not (bank_document or digital_banking):
         return []

@@ -4,6 +4,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from . import ai_client, db, official_rules
 from .consistency_rules import inspect_consistency
@@ -114,8 +115,7 @@ def review_catalog(as_of: date | None = None) -> dict[str, Norm]:
             if row["profile"] != official_rules.PROFILE or row["edition_id"]}
 
 
-def auto_select_norms(fragments: list[DocumentFragment], *, as_of: date | None = None) -> tuple[NormSelection, dict[str, Norm]]:
-    comparison_date = as_of or date.today()
+def document_profile(fragments: list[DocumentFragment]) -> Literal["guarantee", "employment", "bank_account", "unknown"]:
     header = " ".join(fragment.text for fragment in fragments[:8]).casefold()
     text = " ".join(fragment.text for fragment in fragments).casefold()
     guarantee = bool(
@@ -127,9 +127,13 @@ def auto_select_norms(fragments: list[DocumentFragment], *, as_of: date | None =
         and all(role in text for role in ("работник", "работодател", "трудов"))
     )
     if guarantee != employment:
-        profile = "guarantee" if guarantee else "employment"
-    else:
-        profile = "bank_account" if official_rules.is_bank_account(fragments) else "unknown"
+        return "guarantee" if guarantee else "employment"
+    return "bank_account" if official_rules.is_bank_account(fragments) else "unknown"
+
+
+def auto_select_norms(fragments: list[DocumentFragment], *, as_of: date | None = None) -> tuple[NormSelection, dict[str, Norm]]:
+    comparison_date = as_of or date.today()
+    profile = document_profile(fragments)
     rows = db.list_review_norms(as_of=comparison_date.isoformat())
     catalog = {}
     for row in (item for item in rows if item["profile"] == profile):

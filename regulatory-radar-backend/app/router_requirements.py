@@ -4,8 +4,9 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from . import db, monitoring, security
-from .deps import current_user, user_has_perm_anywhere
-from .schemas import RequirementIn, RequirementOut, RequirementUpdate
+from .deps import check_perm, current_user, user_has_perm_anywhere
+from .publication_impact import publication_impact
+from .schemas import PublicationImpact, RequirementIn, RequirementOut, RequirementUpdate
 
 router = APIRouter(prefix="/api/requirements", tags=["requirements"])
 
@@ -106,6 +107,23 @@ def list_official_publications(
             for state in [db.get_source(source_id) or {}]
         ],
     }
+
+
+@router.get("/official/{req_id}/impact", response_model=PublicationImpact)
+def get_publication_impact(
+    req_id: str,
+    org_id: str = Query(...),
+    limit: int = Query(10, ge=1, le=25),
+    offset: int = Query(0, ge=0),
+    user: dict = Depends(current_user),
+):
+    check_perm(user, org_id, "document.read")
+    publication = db.get_requirement(req_id)
+    if not publication or publication["source_id"] not in monitoring.OFFICIAL_SOURCES:
+        raise HTTPException(status_code=404, detail="Официальная публикация не найдена.")
+    if not publication["published_at"]:
+        return PublicationImpact(state="text_unavailable")
+    return publication_impact(req_id, org_id, limit, offset)
 
 
 @router.get("/{req_id}", response_model=RequirementOut)

@@ -126,6 +126,29 @@ class OrganizationalImpact(BaseModel):
     consequences: str
 
 
+class PublicationImpactMatch(BaseModel):
+    reference: str
+    source_url: str
+    explanation: str
+    evidence: list[DocumentFragment]
+
+
+class PublicationImpactDocument(BaseModel):
+    id: str
+    original_name: str
+    findings: list[PublicationImpactMatch]
+
+
+class PublicationImpact(BaseModel):
+    state: Literal["waiting_for_text", "text_unavailable", "no_provisions", "checking", "complete", "archived"]
+    total_documents: int = 0
+    checked_documents: int = 0
+    unreadable_documents: int = 0
+    affected_documents: int = 0
+    items: list[PublicationImpactDocument] = Field(default_factory=list)
+    has_more: bool = False
+
+
 class RequirementFinding(BaseModel):
     title: str
     reference: str

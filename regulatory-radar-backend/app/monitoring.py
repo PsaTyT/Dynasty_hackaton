@@ -14,6 +14,7 @@ import httpx
 from . import config, db, pravo, security
 from .edition_recheck import recheck_effective_editions
 from .official_editions import sync_official_catalog
+from .publication_impact import check_published_impacts
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +322,15 @@ def _recheck_loop(stop_event: threading.Event):
         stop_event.wait(config.MONITORING_TICK_SECONDS)
 
 
+def _impact_loop(stop_event: threading.Event):
+    while not stop_event.is_set():
+        try:
+            check_published_impacts(tuple(OFFICIAL_SOURCES))
+        except Exception:
+            logger.exception("Не удалось найти документы, затронутые новыми публикациями.")
+        stop_event.wait(config.MONITORING_TICK_SECONDS)
+
+
 def start_scheduler():
     global _thread, _stop
     if _thread and _thread.is_alive():
@@ -329,6 +339,7 @@ def start_scheduler():
     _thread = threading.Thread(target=_loop, args=(_stop,), name="regradar-monitoring", daemon=True)
     _thread.start()
     threading.Thread(target=_recheck_loop, args=(_stop,), name="regradar-norm-recheck", daemon=True).start()
+    threading.Thread(target=_impact_loop, args=(_stop,), name="regradar-publication-impact", daemon=True).start()
 
 
 def stop_scheduler():

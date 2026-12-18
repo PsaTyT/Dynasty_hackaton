@@ -247,6 +247,16 @@ def _init_extra_tables():
         )
         """
     )
+    _zapros("""
+        CREATE TABLE IF NOT EXISTS review_publication_impacts (
+            snapshot_id TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
+            findings TEXT,
+            retry_at TEXT,
+            PRIMARY KEY (snapshot_id, doc_id)
+        )
+    """)
+    _zapros("CREATE INDEX IF NOT EXISTS review_impact_by_doc ON review_publication_impacts(doc_id)")
 
 
 def _migrate_documents():
@@ -651,6 +661,68 @@ def edition_source_links(edition_ids: Sequence[str]) -> dict[tuple[str, str], st
     return {(row["snapshot_id"], row["norm_id"]): row["source_url"] for row in rows}
 
 
+def publication_impact_snapshot(publication_id: str):
+    return _zapros("""
+        SELECT a.*, r.source_id FROM review_act_snapshots a
+        JOIN requirements r ON r.id = a.publication_id
+        WHERE a.publication_id = ?
+        ORDER BY (a.body IS NOT NULL) DESC, a.fetched_at DESC, a.rowid DESC LIMIT 1
+    """, (publication_id,), fetch="one")
+
+
+def pending_publication_impacts(source_ids: Sequence[str], earliest: str, now: str, limit: int):
+    return _zapros("""
+        WITH recent AS (
+            SELECT r.id, r.published_at, (
+                SELECT a.id FROM review_act_snapshots a
+                WHERE a.publication_id = r.id AND a.body IS NOT NULL
+                ORDER BY a.fetched_at DESC, a.rowid DESC LIMIT 1
+            ) AS snapshot_id
+            FROM requirements r
+            WHERE r.published_at >= ? AND r.source_id IN (SELECT value FROM json_each(?))
+        )
+        SELECT recent.id AS publication_id, recent.snapshot_id, d.*
+        FROM recent CROSS JOIN documents d
+        WHERE recent.snapshot_id IS NOT NULL AND d.org_id IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM review_publication_impacts i
+              WHERE i.snapshot_id = recent.snapshot_id AND i.doc_id = d.id
+                AND (i.retry_at IS NULL OR i.retry_at > ?)
+          )
+        ORDER BY recent.published_at DESC, recent.id, d.created_at, d.id LIMIT ?
+    """, (earliest, json.dumps(source_ids), now, limit), fetch="all")
+
+
+def save_publication_impact(snapshot_id: str, doc_id: str, findings: str | None, retry_at: str | None = None):
+    _zapros("""
+        INSERT INTO review_publication_impacts(snapshot_id, doc_id, findings, retry_at)
+        SELECT ?, id, ?, ? FROM documents WHERE id = ? AND org_id IS NOT NULL
+        ON CONFLICT(snapshot_id, doc_id) DO UPDATE SET findings = excluded.findings, retry_at = excluded.retry_at
+        WHERE review_publication_impacts.findings IS NULL
+    """, (snapshot_id, findings, retry_at, doc_id))
+
+
+def publication_impact_counts(snapshot_id: str, org_id: str):
+    return _zapros("""
+        SELECT COUNT(*) AS total_documents,
+               COUNT(i.findings) AS checked_documents,
+               COUNT(i.doc_id) - COUNT(i.findings) AS unreadable_documents,
+               COUNT(CASE WHEN i.findings <> '[]' THEN 1 END) AS affected_documents
+        FROM documents d
+        LEFT JOIN review_publication_impacts i ON i.doc_id = d.id AND i.snapshot_id = ?
+        WHERE d.org_id = ?
+    """, (snapshot_id, org_id), fetch="one")
+
+
+def publication_impact_matches(snapshot_id: str, org_id: str, limit: int, offset: int):
+    return _zapros("""
+        SELECT d.id, d.original_name, i.findings FROM review_publication_impacts i
+        JOIN documents d ON d.id = i.doc_id
+        WHERE i.snapshot_id = ? AND d.org_id = ? AND i.findings <> '[]'
+        ORDER BY d.original_name, d.id LIMIT ? OFFSET ?
+    """, (snapshot_id, org_id, limit, offset), fetch="all")
+
+
 def save_official_snapshot(
     snapshot: dict, editions: dict[str, str], *, catalog: Sequence[dict] = (), summary: str | None = None,
     links: dict[str, str] | None = None, effective_dates: dict[str, str] | None = None,
@@ -751,7 +823,9 @@ def interrupt_analyses():
 
 
 def delete_doc(doc_id: str):
-    _zapros("DELETE FROM documents WHERE id = ?", (doc_id,))
+    with _lock, closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.execute("DELETE FROM review_publication_impacts WHERE doc_id = ?", (doc_id,))
+        conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
 
 
 def _update_fields(table: str, key_col: str, key_val, fields: dict, allowed: set):

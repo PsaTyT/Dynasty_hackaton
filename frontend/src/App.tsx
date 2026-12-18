@@ -162,6 +162,11 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [orgs, setOrgs] = useState<Org[]>([]);
   const [org, setOrg] = useState<Org | null>(null);
+  const orgId = org?.id;
+  const loadPublicationImpact = useCallback((publicationId: string, offset: number) => {
+    const params = new URLSearchParams({ org_id: orgId || '', offset: String(offset) });
+    return api(`/api/requirements/official/${encodeURIComponent(publicationId)}/impact?${params}`, token);
+  }, [orgId, token]);
 
   const [page, setPage] = useState('overview');
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -843,7 +848,11 @@ function App() {
             </section>
           </>
         ) : page === 'monitoring' ? (
-          <OfficialPublications load={loadPublications} />
+          <OfficialPublications
+            key={orgId}
+            load={loadPublications}
+            loadImpact={orgId ? loadPublicationImpact : undefined}
+          />
         ) : page === 'documents' ? (
           <section className="panel">
             <div className="section-head">
