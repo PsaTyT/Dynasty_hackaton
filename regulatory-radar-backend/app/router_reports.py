@@ -7,7 +7,15 @@ from fastapi.responses import Response
 
 from . import db, pdf_report
 from .deps import check_perm, current_user
-from .schemas import ReportSummary
+from .schemas import (
+    AssigneeTasksOut,
+    ReportDocumentOut,
+    ReportRiskOut,
+    ReportSummary,
+    RequirementOut,
+    RiskFindingOut,
+    TaskDistributionOut,
+)
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -69,3 +77,126 @@ def svodka_pdf(org_id: str = Query(...), user: dict = Depends(current_user)):
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def _analiz_iz_otcheta(row: dict) -> dict:
+    try:
+        report = json.loads(row.get("analysis_report") or "{}")
+    except Exception:
+        return {"findings_total": 0, "by_status": {}}
+    summary = report.get("summary") or {}
+    by_status = {k: v for k, v in summary.items() if isinstance(v, int)}
+    return {"findings_total": sum(by_status.values()), "by_status": by_status}
+
+
+@router.get("/documents", response_model=list[ReportDocumentOut])
+def otchet_po_dokumentam(org_id: str = Query(...), user: dict = Depends(current_user)):
+    check_perm(user, org_id, "report.read")
+    out = []
+    for d in db.list_docs_for_report(org_id):
+        inf = _analiz_iz_otcheta(d)
+        out.append(
+            ReportDocumentOut(
+                id=d["id"],
+                original_name=d["original_name"],
+                status=d["status"],
+                created_at=d["created_at"],
+                uploaded_by=d.get("uploaded_by"),
+                analysis_requested=bool(d.get("analysis_requested")),
+                findings_total=inf["findings_total"],
+                by_status=inf["by_status"],
+            )
+        )
+    return out
+
+
+@router.get("/risks", response_model=list[ReportRiskOut])
+def otchet_riski(org_id: str = Query(...), user: dict = Depends(current_user)):
+    check_perm(user, org_id, "report.read")
+    gap_statuses = {"must_change", "needs_review", "insufficient_data"}
+    out = []
+    for d in db.list_docs_for_report(org_id):
+        if not d.get("analysis_report"):
+            continue
+        try:
+            report = json.loads(d["analysis_report"])
+        except Exception:
+            continue
+
+        findings = []
+        by_status = {}
+        for f in report.get("findings") or []:
+            st = f.get("status") or "?"
+            by_status[st] = by_status.get(st, 0) + 1
+            if st in gap_statuses:
+                findings.append(
+                    RiskFindingOut(
+                        title=f.get("title") or "",
+                        reference=f.get("reference"),
+                        status=st,
+                        explanation=f.get("explanation"),
+                        recommendations=list(f.get("recommendations") or []),
+                    )
+                )
+        if findings:
+            out.append(
+                ReportRiskOut(
+                    document_id=d["id"],
+                    original_name=d["original_name"],
+                    by_status=by_status,
+                    findings=findings,
+                )
+            )
+    return out
+
+
+@router.get("/tasks", response_model=TaskDistributionOut)
+def otchet_zadachi(org_id: str = Query(...), user: dict = Depends(current_user)):
+    check_perm(user, org_id, "report.read")
+    tasks = db.list_tasks(org_id)
+    grouped = {}
+    for t in tasks:
+        key = t.get("assignee_id") or "__none__"
+        g = grouped.setdefault(
+            key,
+            {
+                "assignee_id": t.get("assignee_id"),
+                "assignee_email": t.get("assignee_email"),
+                "assignee_name": t.get("assignee_name"),
+                "total": 0,
+                "by_status": defaultdict(int),
+            },
+        )
+        g["total"] += 1
+        g["by_status"][t["status"]] += 1
+
+    by_assignee = []
+    unassigned = 0
+    for key, g in grouped.items():
+        if key == "__none__":
+            unassigned = g["total"]
+            continue
+        by_assignee.append(
+            AssigneeTasksOut(
+                assignee_id=g["assignee_id"],
+                assignee_email=g["assignee_email"],
+                assignee_name=g["assignee_name"],
+                total=g["total"],
+                by_status=dict(g["by_status"]),
+            )
+        )
+    return TaskDistributionOut(total=len(tasks), by_assignee=by_assignee, unassigned=unassigned)
+
+
+@router.get("/requirements", response_model=list[RequirementOut])
+def otchet_trebovaniya(
+    org_id: str = Query(...),
+    published_from: str | None = Query(None),
+    published_to: str | None = Query(None),
+    user: dict = Depends(current_user),
+):
+    check_perm(user, org_id, "report.read")
+    rows = db.list_requirements(
+        published_from=published_from, published_to=published_to, limit=200
+    )
+    return [RequirementOut(**r) for r in rows]

@@ -112,3 +112,69 @@ def build_summary_pdf(org: dict, summary: dict) -> bytes:
 
     document.build(story)
     return buffer.getvalue()
+
+
+def build_document_report_pdf(doc: dict, report: dict) -> bytes:
+    """PDF po otchetu analiza dokumenta (DocumentReport v vide dict)."""
+    font = _font_name()
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("rr-title", parent=styles["Title"], fontName=font, fontSize=16)
+    h_style = ParagraphStyle("rr-h", parent=styles["Heading2"], fontName=font, fontSize=12, spaceBefore=8)
+    body_style = ParagraphStyle(
+        "rr-body", parent=styles["BodyText"], fontName=font, fontSize=9.5, leading=13
+    )
+
+    buffer = BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=18 * mm,
+        rightMargin=18 * mm,
+        topMargin=16 * mm,
+        bottomMargin=16 * mm,
+    )
+    story = []
+    story.append(Paragraph("RegRadar — отчёт анализа документа", title_style))
+    story.append(Spacer(1, 3 * mm))
+    story.append(Paragraph(f"Документ: <b>{_esc(doc.get('original_name'))}</b>", body_style))
+    story.append(Paragraph(f"Модель: {_esc(report.get('model') or '—')}", body_style))
+    story.append(Paragraph(f"Проверено: {_esc(report.get('checked_at') or '—')}", body_style))
+    story.append(Paragraph(f"Область: {_esc(report.get('scope') or '—')}", body_style))
+    story.append(Paragraph(f"Фрагментов: {_esc(report.get('extracted_fragments', 0))}", body_style))
+
+    summary = report.get("summary") or {}
+    story.append(Paragraph("Итоги", h_style))
+    for key in sorted(summary):
+        story.append(Paragraph(f"• {_esc(key)}: {_esc(summary[key])}", body_style))
+
+    findings = report.get("findings") or []
+    story.append(Paragraph(f"Находки ({len(findings)})", h_style))
+    for f in findings:
+        story.append(
+            Paragraph(
+                f"<b>{_esc(f.get('title'))}</b> — {_esc(f.get('status'))}", body_style
+            )
+        )
+        if f.get("reference"):
+            story.append(Paragraph(f"Ссылка: {_esc(f.get('reference'))}", body_style))
+        if f.get("explanation"):
+            story.append(Paragraph(_esc(f.get("explanation")), body_style))
+        for rec in f.get("recommendations") or []:
+            story.append(Paragraph(f"• {_esc(rec)}", body_style))
+        story.append(Spacer(1, 2 * mm))
+
+    checks = report.get("document_checks") or []
+    if checks:
+        story.append(Paragraph(f"Проверки документа ({len(checks)})", h_style))
+        for c in checks:
+            story.append(
+                Paragraph(
+                    f"<b>{_esc(c.get('title'))}</b> — {_esc(c.get('status'))}: "
+                    f"{_esc(c.get('explanation'))}",
+                    body_style,
+                )
+            )
+            story.append(Spacer(1, 1 * mm))
+
+    document.build(story)
+    return buffer.getvalue()

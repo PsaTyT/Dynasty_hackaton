@@ -428,3 +428,44 @@ class DocumentAccessOut(BaseModel):
     email: str
     display_name: Optional[str] = None
     created_at: str
+
+
+# ---------- rasshirennye otchety ----------
+class ReportDocumentOut(BaseModel):
+    id: str
+    original_name: str
+    status: str
+    created_at: str
+    uploaded_by: Optional[str] = None
+    analysis_requested: bool = False
+    findings_total: int = 0
+    by_status: dict = Field(default_factory=dict)
+
+
+class RiskFindingOut(BaseModel):
+    title: str
+    reference: Optional[str] = None
+    status: str
+    explanation: Optional[str] = None
+    recommendations: list[str] = Field(default_factory=list)
+
+
+class ReportRiskOut(BaseModel):
+    document_id: str
+    original_name: str
+    by_status: dict = Field(default_factory=dict)
+    findings: list[RiskFindingOut] = Field(default_factory=list)
+
+
+class AssigneeTasksOut(BaseModel):
+    assignee_id: Optional[str] = None
+    assignee_email: Optional[str] = None
+    assignee_name: Optional[str] = None
+    total: int = 0
+    by_status: dict = Field(default_factory=dict)
+
+
+class TaskDistributionOut(BaseModel):
+    total: int = 0
+    by_assignee: list[AssigneeTasksOut] = Field(default_factory=list)
+    unassigned: int = 0

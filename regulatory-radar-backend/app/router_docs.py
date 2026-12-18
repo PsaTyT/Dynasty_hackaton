@@ -1,8 +1,10 @@
 # router_docs.py — dokumenty organizacii: zagruzka, poluchenie, status
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+import json
 
-from . import ai_client, checks, db, storage
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+
+from . import ai_client, checks, db, pdf_report, storage
 from .config import MIME_MAP, STATUSY, UPLOAD_DIR
 from .deps import check_perm, current_user
 from .document_analysis import analyze_document
@@ -155,6 +157,27 @@ def poluchit_otchet(doc_id: str, user: dict = Depends(current_user)):
             detail={"status": doc["status"], "message": doc["error"] or "Отчёт ещё формируется."},
         )
     return DocumentReport.model_validate_json(doc["analysis_report"])
+
+
+@router.get("/{doc_id}/report.pdf")
+def otchet_pdf(doc_id: str, user: dict = Depends(current_user)):
+    doc = _dokument_i_dostup(doc_id, user, "document.read")
+    if not doc["analysis_requested"]:
+        raise HTTPException(status_code=404, detail="Анализ документа ещё не запрашивали.")
+    if doc["status"] != "ready":
+        raise HTTPException(status_code=409, detail="Отчёт ещё не готов.")
+    try:
+        report = json.loads(doc["analysis_report"] or "{}")
+        content = pdf_report.build_document_report_pdf(doc, report)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"PDF export unavailable: {e}")
+    filename = f"regradar_document_{doc_id}.pdf"
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
 
 
 @router.get("/{doc_id}/download")

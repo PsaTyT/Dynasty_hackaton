@@ -894,6 +894,16 @@ def list_docs_with_reports(org_id: str):
     return [dict(r) for r in (rows or [])]
 
 
+def list_docs_for_report(org_id: str):
+    rows = _zapros(
+        "SELECT id, original_name, status, created_at, uploaded_by, analysis_requested, "
+        "analysis_report FROM documents WHERE org_id = ? ORDER BY created_at DESC",
+        (org_id,),
+        fetch="all",
+    )
+    return [dict(r) for r in (rows or [])]
+
+
 # ---------- dostup k dokumentam (ACL) ----------
 def set_document_access_level(doc_id: str, level: str):
     _zapros("UPDATE documents SET access_level = ? WHERE id = ?", (level, doc_id))
