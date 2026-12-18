@@ -163,13 +163,20 @@ def _source_words(text: str) -> str:
     return " ".join(re.findall(r"[а-яёa-z0-9]+", _WRAPPED_WORD.sub("", text).casefold()))
 
 
-def _source_page(pdf_url: str, pages: tuple[str, ...], requirement: str) -> str | None:
+def _source_page(
+    source: PublicationText, pages: tuple[str, ...], requirement: str, reference: str,
+) -> str | None:
     words = _source_words(requirement).split()
-    if len(words) < 8:
-        return None
-    phrase = " ".join(words[:12])
-    matches = [index for index, page in enumerate(pages, 1) if phrase in page]
-    return f"{urldefrag(pdf_url).url}#page={matches[0]}" if len(matches) == 1 else None
+    matches = []
+    if len(words) >= 8:
+        phrase = " ".join(words[:12])
+        matches = [index for index, page in enumerate(pages, 1) if phrase in page]
+    if len(matches) != 1 and (locator := re.match(r"П\. (\d+(?:\.\d+)+) ", reference)):
+        number = re.compile(rf"(?m)^[ \t]*{re.escape(locator[1])}[.)][ \t]+")
+        snippets = {" ".join(words[start:start + 6]) for start in range(min(10, len(words) - 5))}
+        matches = [index for index, page in enumerate(source.pages, 1)
+                   if number.search(page) and any(snippet in pages[index - 1] for snippet in snippets)]
+    return f"{urldefrag(source.pdf_url).url}#page={matches[0]}" if len(matches) == 1 else None
 
 
 def readable(text: str) -> bool:
@@ -292,8 +299,9 @@ def import_publication(publication: dict) -> str:
                 editions[norm_id] = passage.text
         state = ("indexed" if editions else "stored") if date_effective else "unconfirmed_date"
     pages = tuple(map(_source_words, source.pages)) if source and editions else ()
+    references = {row["id"]: row["reference"] for row in catalog}
     links = {key: page for key, wording in editions.items()
-             if pages and (page := _source_page(source.pdf_url, pages, wording))}
+             if pages and (page := _source_page(source, pages, wording, references.get(key, "")))}
     identity = hashlib.sha256((snapshot["body"] or state).encode("utf-8")).hexdigest()
     snapshot.update(id=f"{publication['id']}:{identity}", state=state)
     db.save_official_snapshot(snapshot, editions, catalog=catalog, summary=summary, links=links)
