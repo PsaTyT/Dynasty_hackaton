@@ -190,6 +190,31 @@ def test_parse_rss_atom_json():
     assert js[0]["external_id"] == "j-1"
 
 
+def test_official_publications_feed(client, owner, monkeypatch):
+    official_rss = RSS.replace(b"https://example.org/", b"https://cbr.ru/")
+    official_rss = official_rss.replace(
+        b"<guid>req-1</guid>",
+        b"<guid>req-1</guid><pubDate>Tue, 15 Dec 2026 10:00:00 +0300</pubDate>",
+    )
+    monkeypatch.setattr(monitoring, "fetch_url", lambda url: official_rss)
+    assert monitoring.check_source("official-cbr")["created"] == 2
+    assert monitoring.check_source("official-cbr")["created"] == 0
+
+    headers = _auth(owner["token"])
+    response = client.get("/api/requirements/official", headers=headers, params={
+        "source": "official-cbr",
+        "q": "ПЕРВОЕ",
+        "published_from": "2026-12-15",
+        "published_to": "2026-12-15",
+    })
+    assert response.status_code == 200, response.text
+    item, = response.json()["items"]
+    assert item["source_url"] == "https://cbr.ru/1"
+    assert item["published_at"] == "2026-12-15"
+    assert item["effective_at"] is None
+    assert client.get("/api/requirements/official").status_code == 401
+
+
 def test_is_due():
     now = datetime.now(timezone.utc)
     assert monitoring._is_due({"last_checked_at": None}, now) is True
@@ -362,6 +387,49 @@ def test_pdf_otchet(client, owner, org):
     assert r.headers["content-type"].startswith("application/pdf")
     assert r.content.startswith(b"%PDF")
     assert len(r.content) > 500
+
+
+def test_compare_saved_report_with_uploaded_reference(client, owner, org):
+    from docx import Document
+
+    from app.schemas import DocumentReport
+
+    headers = _auth(owner["token"])
+    source_text = "Сотрудник обязан передать пакет документов в архив в течение десяти рабочих дней после подписания."
+
+    def upload(name, text):
+        document = Document()
+        document.add_paragraph(text)
+        stream = io.BytesIO()
+        document.save(stream)
+        response = client.post(
+            "/api/documents/upload", headers=headers, params={"org_id": org["id"]},
+            files={"file": (name, stream.getvalue(), DOCX_MIME)},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["document"]["id"]
+
+    source_id = upload("Эталон.docx", source_text)
+    target_id = upload("Сверка.docx", source_text.replace("десяти", "пятнадцати"))
+    db.queue_analysis(target_id)
+    db.claim_analysis(target_id)
+    db.finish_analysis(target_id, report=DocumentReport(
+        document_id=target_id, document_name="Сверка.docx", checked_at=db.sejchas_utc(),
+        normative_basis_verified_on=None, scope="Проверка", model="test", extracted_fragments=1,
+        summary={}, findings=[],
+    ).model_dump_json())
+
+    report_url = f"/api/documents/{target_id}/report"
+    params = {"source_document_id": source_id}
+    for _ in range(2):
+        response = client.post(f"{report_url}/compare", headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        check, = response.json()["document_checks"]
+        assert check["status"] == "needs_review"
+        assert check["evidence"][0]["page_or_para"] == 1
+    saved = client.get(report_url, headers=headers).json()
+    assert saved["review_summary"]["needs_review"] == 1
+    assert saved["document_checks"][0]["reference_document_id"] == source_id
 
 
 # ---------- uvedomlenie ob analize ----------

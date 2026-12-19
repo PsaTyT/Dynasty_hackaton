@@ -14,6 +14,7 @@ env/
 # Локальные артефакты
 *.db
 uploads/
+/regulatory-radar-backend/.ocr/
 .pytest_cache/
 
 # Секреты
@@ -30,3 +31,11 @@ dist/
 # IDE
 .vscode/
 .idea/
+
+# Локальное состояние SQLite
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+outbox.log

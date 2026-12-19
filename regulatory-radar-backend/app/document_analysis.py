@@ -10,11 +10,15 @@ from typing import get_args
 from docx import Document
 from pypdf import PdfReader
 
-from . import ai_client, db
+from . import ai_client, db, pdf_ocr
 from .config import AI_MODEL, UPLOAD_DIR
+from .consistency_rules import RULESET_VERSION, refresh_consistency_checks
 from .document_facts import inspect_facts
 from .legacy_word import read_legacy_word
-from .schemas import AnalysisStatus, DocumentCheck, DocumentFragment, DocumentReport, RequirementFinding, ReviewStatus
+from .norm_review import review_auto_selected_norms
+from .regulatory_analysis import verified_review
+from .schemas import AnalysisStatus, DocumentCheck, DocumentFragment, DocumentReport, OrganizationalImpact, RegulatoryChange, RegulatoryReview, RequirementFinding, ReviewStatus
+from .source_comparison import compare_known_editions, compare_passages, matching_editions
 
 logger = logging.getLogger(__name__)
 _analysis_slot = Lock()
@@ -26,6 +30,7 @@ _REVIEW_INPUT_CHARS = 56_000
 _CANDIDATES_PER_RULE = 6
 _SOURCE_URL = "https://www.cbr.ru/Crosscut/LawActs/File/12182#page=2"
 _GENERAL_SCOPE = "Сверка дат, реквизитов, условий и нормативных ссылок, найденных в самом документе."
+_REGULATORY_SCOPE = "Изменения и их возможное влияние по тексту загруженной редакции нормативного акта."
 _BANK_APPEALS_SCOPE = (
     " Также проверены три требования статьи 30.1 Закона № 395-1 "
     "к рассмотрению обращений кредитной организацией."
@@ -38,6 +43,7 @@ class _Rule:
     part: int
     text: str
     search_terms: tuple[str, ...]
+    impact: OrganizationalImpact
 
     @property
     def reference(self) -> str:
@@ -48,6 +54,10 @@ _RULES = (
     _Rule(
         title="Срок регистрации обращения",
         part=5,
+        impact=OrganizationalImpact(
+            areas=["Входящие обращения", "Делопроизводство", "Контроль сроков"],
+            consequences="Обращение может быть зарегистрировано с опозданием или потеряться при передаче между сотрудниками.",
+        ),
         text=(
             "Кредитная организация регистрирует обращение не позднее рабочего дня после его поступления."
         ),
@@ -56,6 +66,10 @@ _RULES = (
     _Rule(
         title="Общий срок ответа на обращение",
         part=7,
+        impact=OrganizationalImpact(
+            areas=["Клиентская поддержка", "Комплаенс", "Контроль сроков"],
+            consequences="Заявители могут получить ответы позже установленного срока, что повышает риск повторных обращений и жалоб.",
+        ),
         text=(
             "В общем случае кредитная организация рассматривает обращение и направляет заявителю ответ "
             "в течение 15 рабочих дней со дня регистрации. Иной срок может быть установлен федеральным "
@@ -66,6 +80,10 @@ _RULES = (
     _Rule(
         title="Выбор формы ответа заявителем",
         part=10,
+        impact=OrganizationalImpact(
+            areas=["Клиентские коммуникации", "Исходящая корреспонденция"],
+            consequences="Ответ может уйти по неподходящему каналу, и заявитель может его не получить.",
+        ),
         text=(
             "Если заявитель при подаче обращения выбрал электронную или бумажную форму ответа, "
             "кредитная организация направляет ответ в выбранной форме."
@@ -95,8 +113,12 @@ def _text_blocks(path: Path, extension: str) -> Iterator[tuple[str, str, int]]:
         reader = PdfReader(path)
         if reader.is_encrypted:
             reader.decrypt("")
-        for number, page in enumerate(reader.pages, 1):
-            yield page.extract_text() or "", "page", number
+        try:
+            pages = pdf_ocr.page_texts(reader, pdf_ocr.usable_text)
+            for number, text in enumerate(pages, 1):
+                yield text, "page", number
+        except pdf_ocr.PdfOcrError as error:
+            raise DocumentAnalysisError(str(error)) from error
         return
     if extension == "doc":
         try:
@@ -136,7 +158,7 @@ def _extract_fragments(doc: dict) -> list[DocumentFragment]:
                 )
             )
     if not fragments:
-        raise DocumentAnalysisError("Текст не найден. Для сканированного PDF нужен файл с текстовым слоем.")
+        raise DocumentAnalysisError("Текст не найден. Нужен PDF с текстовым слоем или скан, пригодный для OCR.")
     return fragments
 
 
@@ -152,7 +174,9 @@ def _check_rule(rule: _Rule, fragments: list[DocumentFragment]) -> RequirementFi
     related_fragments = []
     if not result["matches"] and result["status"] in {"needs_review", "insufficient_data"} and ranked[0][0] >= 2:
         related_fragments = [ranked[0][1]]
+    impact = rule.impact if result["status"] in {"must_change", "needs_review"} else None
     return RequirementFinding(
+        impact=impact,
         title=rule.title,
         reference=rule.reference,
         requirement_text=rule.text,
@@ -182,26 +206,38 @@ def _review_windows(fragments: list[DocumentFragment]) -> Iterator[list[dict]]:
 
 def _build_report(doc: dict) -> DocumentReport:
     fragments = _extract_fragments(doc)
+    regulatory = verified_review(fragments)
     dates, references, checks = inspect_facts(fragments)
+    checks.extend(compare_known_editions(fragments, references))
     reviews = [ai_client.inspect_document(window) for window in _review_windows(fragments)]
     overview = reviews[0]
-    for review in reviews:
-        for result in review["checks"]:
-            check = DocumentCheck.model_validate(result)
-            if check not in checks:
-                checks.append(check)
-    bank_appeals = overview["normative_profile"] == "bank_appeals" or any(
+    if regulatory is None:
+        changes = []
+        for review in reviews:
+            for result in review["checks"]:
+                check = DocumentCheck.model_validate(result)
+                if check not in checks:
+                    checks.append(check)
+            for result in review.get("regulatory_changes", []):
+                change = RegulatoryChange.model_validate(result)
+                if change not in changes:
+                    changes.append(change)
+        if changes:
+            regulatory = RegulatoryReview(changes=changes)
+    checks = refresh_consistency_checks(checks, fragments)
+    bank_appeals = regulatory is None and (overview["normative_profile"] == "bank_appeals" or any(
         _APPEALS_TITLE.match(fragment.text) for fragment in fragments[:3]
-    )
+    ))
     findings = [_check_rule(rule, fragments) for rule in _RULES] if bank_appeals else []
     totals = Counter(finding.status for finding in findings)
     review_totals = Counter(check.status for check in checks)
+    selection, norm_reviews = review_auto_selected_norms(fragments, use_model=ai_client.ai_gotov())
     return DocumentReport(
         document_id=doc["id"],
         document_name=doc["original_name"],
         checked_at=db.sejchas_utc(),
         normative_basis_verified_on="2026-12-04" if bank_appeals or any(r.source_url for r in references) else None,
-        scope=_GENERAL_SCOPE + (_BANK_APPEALS_SCOPE if bank_appeals else ""),
+        scope=_REGULATORY_SCOPE if regulatory else _GENERAL_SCOPE + (_BANK_APPEALS_SCOPE if bank_appeals else ""),
         model=AI_MODEL,
         extracted_fragments=len(fragments),
         summary={status: totals[status] for status in get_args(AnalysisStatus)},
@@ -213,7 +249,58 @@ def _build_report(doc: dict) -> DocumentReport:
         document_checks=checks,
         dates=dates,
         legal_references=references,
+        regulatory_review=regulatory,
+        local_checks_version=RULESET_VERSION,
+        auto_norm_selection=selection,
+        norm_reviews=norm_reviews,
     )
+
+
+def enrich_saved_report(doc: dict, report: DocumentReport) -> DocumentReport:
+    candidate = any(ref.number == "191-ФЗ" for ref in report.legal_references)
+    historical_candidate = not report.findings and (
+        candidate or "федеральный закон" in (report.document_type or "").casefold()
+    )
+    refresh_consistency = report.local_checks_version < RULESET_VERSION
+    if not (refresh_consistency or historical_candidate or matching_editions(report.legal_references)):
+        return report
+    try:
+        fragments = _extract_fragments(doc)
+        regulatory = verified_review(fragments)
+    except (OSError, ValueError):
+        return report
+    if regulatory:
+        report.regulatory_review = regulatory
+        _, _, checks = inspect_facts(fragments)
+        report.document_checks = checks + [
+            check for check in report.document_checks if check.reference_document_id or check.rule_id
+        ]
+        report.scope = _REGULATORY_SCOPE
+    for check in compare_known_editions(fragments, report.legal_references):
+        if check not in report.document_checks:
+            report.document_checks.append(check)
+    if refresh_consistency:
+        report.document_checks = refresh_consistency_checks(report.document_checks, fragments)
+        report.local_checks_version = RULESET_VERSION
+    update_review_summary(report)
+    return report
+
+
+def update_review_summary(report: DocumentReport) -> None:
+    totals = Counter(check.status for check in report.document_checks)
+    report.review_summary = {status: totals[status] for status in get_args(ReviewStatus)}
+
+
+def compare_documents(doc: dict, source: dict) -> list[DocumentCheck]:
+    fragments = _extract_fragments(doc)
+    passages = [fragment.text for fragment in _extract_fragments(source)]
+    return [
+        check.model_copy(update={
+            "reference_document_id": source["id"],
+            "explanation": f"Эталонный файл «{source['original_name']}». {check.explanation}",
+        })
+        for check in compare_passages(fragments, passages, whole_passages=True)
+    ]
 
 
 def analyze_document(doc_id: str) -> None:

@@ -1,5 +1,6 @@
 # router_docs.py — dokumenty organizacii: zagruzka, poluchenie, status
 import json
+from datetime import date
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -7,16 +8,27 @@ from fastapi.responses import FileResponse, Response
 from . import ai_client, checks, db, pdf_report, storage
 from .config import MIME_MAP, STATUSY, UPLOAD_DIR
 from .deps import check_doc_perm, check_perm, current_user, mozhet_chitat_dokument
-from .document_analysis import analyze_document
+from .document_analysis import (
+    DocumentAnalysisError,
+    _extract_fragments,
+    analyze_document,
+    compare_documents,
+    enrich_saved_report,
+    update_review_summary,
+)
+from .norm_review import review_auto_selected_norms, review_catalog, review_norms, visible_norm_checks
 from .schemas import (
     AccessLevelIn,
     DocOut,
     DocumentAccessIn,
     DocumentAccessOut,
     DocumentReport,
+    NormReviewRequest,
     StatusIn,
     UploadOk,
 )
+
+
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
 
@@ -133,6 +145,15 @@ def spisok_dokumentov(
     return [DocOut(**d) for d in dokumenty if mozhet_chitat_dokument(user, d, m)]
 
 
+@router.get("/norms")
+def list_review_norms(user: dict = Depends(current_user)):
+    return [
+        {"norm_id": norm_id, "reference": norm.reference, "requirement": norm.requirement,
+         "source_url": norm.url, "edition_id": norm.edition_id, "effective_on": norm.effective_on}
+        for norm_id, norm in review_catalog().items()
+    ]
+
+
 @router.get("/{doc_id}", response_model=DocOut)
 def poluchit_dokument(doc_id: str, user: dict = Depends(current_user)):
     doc = _dokument_i_dostup(doc_id, user, "document.read")
@@ -163,7 +184,93 @@ def poluchit_otchet(doc_id: str, user: dict = Depends(current_user)):
             status_code=409,
             detail={"status": doc["status"], "message": doc["error"] or "Отчёт ещё формируется."},
         )
-    return DocumentReport.model_validate_json(doc["analysis_report"])
+    return visible_norm_checks(enrich_saved_report(doc, DocumentReport.model_validate_json(doc["analysis_report"])))
+
+
+@router.post("/{doc_id}/report/norms", response_model=DocumentReport)
+def check_selected_norms(doc_id: str, body: NormReviewRequest, user: dict = Depends(current_user)):
+    doc = _dokument_i_dostup(doc_id, user, "document.update")
+    previous = doc.get("analysis_report")
+    if doc["status"] != "ready" or not previous:
+        raise HTTPException(status_code=409, detail="Дождитесь готового отчёта.")
+    if body.use_model and not ai_client.ai_gotov():
+        raise HTTPException(status_code=503, detail="GigaChat ещё не настроен.")
+    report = enrich_saved_report(doc, DocumentReport.model_validate_json(previous))
+    try:
+        selected = review_norms(
+            _extract_fragments(doc), body.norm_ids, use_model=body.use_model, catalog=review_catalog(),
+        )
+    except ai_client.GigaChatError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+    except OSError:
+        raise HTTPException(status_code=422, detail="Не удалось прочитать документ.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    requested = set(body.norm_ids)
+    report.norm_reviews = [item for item in report.norm_reviews if item.norm_id not in requested] + selected
+    if not db.replace_ready_report(doc_id, previous, report.model_dump_json()):
+        raise HTTPException(status_code=409, detail="Отчёт изменился. Повторите сверку.")
+    return visible_norm_checks(report)
+
+
+@router.post("/{doc_id}/report/norms/auto", response_model=DocumentReport)
+def check_auto_selected_norms(
+    doc_id: str, use_model: bool = Query(False), as_of: date | None = Query(None),
+    user: dict = Depends(current_user),
+):
+    doc = _dokument_i_dostup(doc_id, user, "document.update")
+    previous = doc.get("analysis_report")
+    if doc["status"] != "ready" or not previous:
+        raise HTTPException(status_code=409, detail="Дождитесь готового отчёта.")
+    if use_model and not ai_client.ai_gotov():
+        raise HTTPException(status_code=503, detail="GigaChat ещё не настроен.")
+    report = enrich_saved_report(doc, DocumentReport.model_validate_json(previous))
+    try:
+        selection, selected = review_auto_selected_norms(
+            _extract_fragments(doc), use_model=use_model, reuse=None if use_model else report.norm_reviews,
+            as_of=as_of,
+        )
+    except OSError:
+        raise HTTPException(status_code=422, detail="Не удалось прочитать документ.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    previous_auto_ids = set(report.auto_norm_selection.norm_ids if report.auto_norm_selection else [])
+    replaced = previous_auto_ids | set(selection.norm_ids)
+    selection.pinned_date = as_of is not None
+    report.auto_norm_selection = selection
+    report.norm_reviews = [item for item in report.norm_reviews if item.norm_id not in replaced] + selected
+    if not db.replace_ready_report(doc_id, previous, report.model_dump_json()):
+        raise HTTPException(status_code=409, detail="Отчёт изменился. Повторите сверку.")
+    return visible_norm_checks(report)
+
+
+@router.post("/{doc_id}/report/compare", response_model=DocumentReport)
+def compare_report(
+    doc_id: str, source_document_id: str = Query(...), user: dict = Depends(current_user),
+):
+    doc = _dokument_i_dostup(doc_id, user, "document.update")
+    source = _dokument_i_dostup(source_document_id, user, "document.read")
+    if source["org_id"] != doc["org_id"]:
+        raise HTTPException(status_code=404, detail="Эталонный документ не найден в организации.")
+    if source_document_id == doc_id:
+        raise HTTPException(status_code=422, detail="Выберите другой файл как эталон.")
+    previous = doc.get("analysis_report")
+    if doc["status"] != "ready" or not previous:
+        raise HTTPException(status_code=409, detail="Дождитесь готового отчёта.")
+    report = enrich_saved_report(doc, DocumentReport.model_validate_json(previous))
+    try:
+        findings = compare_documents(doc, source)
+    except DocumentAnalysisError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    except (OSError, ValueError):
+        raise HTTPException(status_code=422, detail="Не удалось прочитать проверяемый или эталонный файл.") from None
+    report.document_checks = [
+        check for check in report.document_checks if check.reference_document_id != source_document_id
+    ] + findings
+    update_review_summary(report)
+    if not db.replace_ready_report(doc_id, previous, report.model_dump_json()):
+        raise HTTPException(status_code=409, detail="Отчёт изменился. Повторите сверку.")
+    return visible_norm_checks(report)
 
 
 @router.get("/{doc_id}/report.pdf")

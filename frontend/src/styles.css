@@ -7,3 +7,80 @@
 
 /* AI-анализ документов и просмотр отчёта */
 .analysis-action{border:1px solid #c8d6df;background:#edf3f5;color:#24445d;border-radius:8px;padding:7px 10px;font-size:12px;font-weight:700;white-space:nowrap}.analysis-action:hover{background:#dce9ee}.analysis-wait{font-size:11px;color:#98752f;white-space:nowrap}.report-backdrop{position:fixed;inset:0;background:#14283dbb;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px}.report-modal{background:#fbfaf6;color:#26394a;border-radius:18px;width:min(920px,100%);max-height:90vh;overflow:auto;padding:28px;box-shadow:0 24px 80px #10253b55}.report-header{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;border-bottom:1px solid #e6e0d4;padding-bottom:18px}.report-header h2{margin:5px 0 8px;font-family:'Playfair Display',serif}.report-section{padding:18px 0;border-bottom:1px solid #e9e4da}.report-section h3{margin:0 0 13px;font-family:'Playfair Display',serif}.report-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px}.report-stat{background:#f1efe8;border:1px solid #e4dfd4;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:4px}.report-stat strong{font-size:24px}.report-stat span{font-size:12px;color:#65717b}.finding-card{background:#fff;border:1px solid #e8e3d9;border-radius:12px;padding:15px;margin:10px 0}.finding-title{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.finding-card p{line-height:1.55}.finding-card ul{padding-left:22px;line-height:1.5}.finding-card a{color:#315d7b}.report-footer{padding-top:18px;color:#77818a;font-size:12px}@media(max-width:640px){.report-backdrop{padding:8px}.report-modal{padding:18px;max-height:96vh}.report-header{flex-direction:column}.finding-title{flex-direction:column}}
+
+
+.official-publications { border-left: 4px solid #4b8567; }
+.official-publications details { min-width: 15rem; }
+.official-publications summary { cursor: pointer; }
+.official-publications a { color: #255f45; }
+.publication-pages, .report-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.publication-pages { margin-top: 1rem; }
+.fragment-quotes, .finding-impact {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border-left: 3px solid #4b8567;
+  background: #edf5ee;
+  color: #254c38;
+  overflow-wrap: anywhere;
+}
+.fragment-quotes figure { margin: 10px 0; }
+.fragment-quotes blockquote { margin: 0; line-height: 1.5; }
+.fragment-quotes figcaption { margin-top: 6px; font-size: 12px; }
+.finding-impact p:last-child { margin-bottom: 0; }
+.requirement-text { margin: 12px 0; }
+.requirement-text > summary {
+  width: fit-content;
+  padding: 8px 12px;
+  border: 1px solid #c8d6df;
+  border-radius: 8px;
+  background: #edf3f5;
+  color: #24445d;
+  font-weight: 700;
+  cursor: pointer;
+}
+.requirement-text > summary:hover { background: #dce9ee; }
+.requirement-text > summary:focus-visible { outline: 2px solid #315d7b; outline-offset: 3px; }
+.requirement-text > blockquote {
+  margin: 8px 0 0;
+  padding: 10px 14px;
+  border-left: 3px solid #7892a5;
+  background: #f1f5f7;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.report-matches { margin-top: 14px; }
+.report-matches summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  min-height: 48px;
+  border: 1px solid #70977c;
+  border-radius: 10px;
+  background: #eaf4ec;
+  color: #244a34;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.report-matches summary::-webkit-details-marker { display: none; }
+.report-matches summary:hover { background: #dceee0; }
+.report-matches summary:focus-visible { outline: 2px solid #305f45; outline-offset: 3px; }
+.report-matches-action { display: flex; align-items: center; gap: 9px; font-size: 13px; }
+.report-matches-action::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.report-matches-hide,
+.report-matches[open] .report-matches-show { display: none; }
+.report-matches[open] .report-matches-hide { display: inline; }
+.report-matches[open] .report-matches-action::after { transform: translateY(2px) rotate(225deg); }
+@media (max-width: 580px) {
+  .sidebar nav { grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); }
+}

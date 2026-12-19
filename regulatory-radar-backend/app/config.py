@@ -22,6 +22,14 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 # limit razmera fajla v megabajtah
 MAX_FILE_SIZE_MB = int(os.environ.get("RADAR_MAX_MB", 15))
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
+_PORTABLE_OCR = BASE_DIR / ".ocr"
+_PORTABLE_TESSERACT = _PORTABLE_OCR / ("tesseract.exe" if os.name == "nt" else "tesseract")
+OCR_TESSERACT = os.environ.get("RADAR_OCR_TESSERACT", "").strip()
+OCR_TESSDATA = os.environ.get("RADAR_OCR_TESSDATA", "").strip()
+if not OCR_TESSERACT and _PORTABLE_TESSERACT.is_file():
+    OCR_TESSERACT = str(_PORTABLE_TESSERACT)
+    OCR_TESSDATA = OCR_TESSDATA or str(_PORTABLE_OCR / "tessdata")
+OCR_TESSERACT = OCR_TESSERACT or "tesseract"
 
 # kakie rasshireniya puskaem v sistemu
 ALLOWED_EXT = {"pdf", "doc", "docx"}
@@ -67,6 +75,7 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173").rstrip("/
 
 # --- monitoring istochnikov ---
 MONITORING_SCHEDULER = os.environ.get("RADAR_MONITORING_SCHEDULER", "1") == "1"
+NORM_RECHECK_GIGACHAT = os.environ.get("RADAR_NORM_RECHECK_GIGACHAT", "0") == "1"
 MONITORING_TICK_SECONDS = int(os.environ.get("RADAR_MONITORING_TICK_S", 60))
 SOURCE_DEFAULT_INTERVAL_HOURS = int(os.environ.get("RADAR_SOURCE_INTERVAL_H", 24))
 

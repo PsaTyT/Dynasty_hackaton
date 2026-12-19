@@ -1,18 +1,69 @@
 # monitoring.py — sbor publikacij iz istochnikov (RSS, Atom, JSON) i planirovshchik
 import hashlib
 import json
+import logging
 import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
-from . import config, db, security
+from . import config, db, pravo, security
+from .edition_recheck import recheck_effective_editions
+from .official_editions import sync_official_catalog
+from .publication_impact import check_published_impacts
+
+logger = logging.getLogger(__name__)
+
+
+OFFICIAL_SOURCES = {
+    "official-cbr": ("Банк России", "https://cbr.ru/rss/navr"),
+    "official-pravo-federal": (
+        "Портал правовой информации · Федеральные законы и акты Президента",
+        "https://publication.pravo.gov.ru/api/rss?block=president&pageSize=100",
+    ),
+    "official-pravo-government": (
+        "Портал правовой информации · Правительство",
+        "https://publication.pravo.gov.ru/api/rss?block=government&pageSize=100",
+    ),
+}
+
+
+def register_official_sources():
+    for source_id, (name, url) in OFFICIAL_SOURCES.items():
+        db.create_source({
+            "id": source_id,
+            "org_id": "official-publications",
+            "name": name,
+            "url": url,
+            "interval_hours": 6,
+            "created_by": None,
+            "created_at": db.sejchas_utc(),
+        }, if_missing=True)
+
+
+def _official_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    for parse in (datetime.fromisoformat, parsedate_to_datetime):
+        try:
+            return parse(value).date().isoformat()
+        except (TypeError, ValueError, OverflowError):
+            continue
+    try:
+        return datetime.strptime(value, "%d.%m.%Y").date().isoformat()
+    except ValueError:
+        return None
 
 
 def fetch_url(url: str) -> bytes:
+    if urlsplit(url).hostname == pravo.HOST:
+        content, _ = pravo.get_publication(url, max_bytes=4 * 1024 * 1024)
+        return content
     with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": "RegRadar/0.2"}) as client:
         response = client.get(url)
         response.raise_for_status()
@@ -193,6 +244,10 @@ def check_source(source_id: str) -> dict:
     try:
         content = fetch_url(source["url"])
         items = parse_publikacii(content, base_url=source["url"])
+        if source_id in OFFICIAL_SOURCES:
+            root = ET.fromstring(content)
+            if _local(root.tag).lower() not in {"rss", "feed", "rdf"}:
+                raise ValueError("Источник вернул ответ в неожиданном формате.")
     except Exception as e:
         db.mark_source_checked(source_id, "error", str(e))
         return {"ok": False, "fetched": 0, "created": 0, "requirement_ids": [], "error": str(e)}
@@ -202,13 +257,29 @@ def check_source(source_id: str) -> dict:
         title = (it.get("title") or "").strip()
         if not title:
             continue
+        if source_id in OFFICIAL_SOURCES:
+            link = urljoin(source["url"], it.get("url") or "")
+            parsed = urlsplit(link)
+            if not it.get("url") or parsed.scheme not in {"http", "https"} or parsed.hostname not in {
+                "cbr.ru", "www.cbr.ru", "publication.pravo.gov.ru",
+            }:
+                continue
+            it["url"] = link
+            it["published_at"] = _official_date(it.get("published_at"))
         ext = it.get("external_id") or it.get("url") or (
             "h:" + hashlib.sha1(title.encode("utf-8")).hexdigest()
         )
+        if source_id in {"official-pravo-federal", "official-pravo-government"}:
+            number = pravo.publication_number(it["url"])
+            if not number:
+                continue
+            if ext != number and db.get_requirement_by_source(source_id, ext):
+                continue
+            ext = number
         if db.get_requirement_by_source(source_id, ext):
             continue
         req = {
-            "id": security.novyj_id(),
+            "id": str(uuid5(NAMESPACE_URL, f"{source_id}:{ext}")) if source_id in OFFICIAL_SOURCES else security.novyj_id(),
             "title": title,
             "text": it.get("text") or "",
             "source_name": source["name"],
@@ -224,12 +295,16 @@ def check_source(source_id: str) -> dict:
             "created_at": db.sejchas_utc(),
             "updated_at": None,
         }
-        db.create_requirement(req)
-        created_ids.append(req["id"])
+        if source_id in OFFICIAL_SOURCES:
+            if db.create_requirement(req, if_missing=True):
+                created_ids.append(req["id"])
+        else:
+            db.create_requirement(req)
+            created_ids.append(req["id"])
 
     db.mark_source_checked(source_id, "ok", None)
 
-    if created_ids:
+    if created_ids and source_id not in OFFICIAL_SOURCES:
         _uvedomit_o_novyh(source, len(created_ids))
         db.add_audit(
             source["org_id"],
@@ -269,6 +344,8 @@ def _is_due(source: dict, now: datetime) -> bool:
         last_dt = datetime.fromisoformat(last)
     except Exception:
         return True
+    if source.get("id") in OFFICIAL_SOURCES and source.get("last_status") == "error":
+        return (now - last_dt).total_seconds() >= 900
     interval = int(source.get("interval_hours") or 24)
     if source.get("last_status") == "error":
         # eksponencialnyj backoff pri oshibkah: interval * 2^fail_count, ne bolee nedeli
@@ -294,6 +371,28 @@ def _loop(stop_event: threading.Event):
                         pass
         except Exception:
             pass
+        try:
+            sync_official_catalog(tuple(OFFICIAL_SOURCES))
+        except Exception:
+            logger.exception("Не удалось синхронизировать тексты нормативных актов.")
+        stop_event.wait(config.MONITORING_TICK_SECONDS)
+
+
+def _recheck_loop(stop_event: threading.Event):
+    while not stop_event.is_set():
+        try:
+            recheck_effective_editions()
+        except Exception:
+            logger.exception("Не удалось перепроверить документы по вступившим в силу редакциям.")
+        stop_event.wait(config.MONITORING_TICK_SECONDS)
+
+
+def _impact_loop(stop_event: threading.Event):
+    while not stop_event.is_set():
+        try:
+            check_published_impacts(tuple(OFFICIAL_SOURCES))
+        except Exception:
+            logger.exception("Не удалось найти документы, затронутые новыми публикациями.")
         stop_event.wait(config.MONITORING_TICK_SECONDS)
 
 
@@ -304,6 +403,8 @@ def start_scheduler():
     _stop = threading.Event()
     _thread = threading.Thread(target=_loop, args=(_stop,), name="regradar-monitoring", daemon=True)
     _thread.start()
+    threading.Thread(target=_recheck_loop, args=(_stop,), name="regradar-norm-recheck", daemon=True).start()
+    threading.Thread(target=_impact_loop, args=(_stop,), name="regradar-publication-impact", daemon=True).start()
 
 
 def stop_scheduler():
